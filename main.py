@@ -1,0 +1,82 @@
+from backend.shared_resource import embedding_model
+from backend.orchestrator import Orchestrator
+from langchain_core.runnables import RunnableConfig
+from pathlib import Path
+import streamlit as st
+import uuid
+from langchain_chroma import Chroma
+
+def get_existing_sources(persist_directory="./chroma_db"):
+    store = Chroma(persist_directory=persist_directory, embedding_function=embedding_model)
+    all_metadata = store.get()["metadatas"]
+    return sorted(set(m["source_file"] for m in all_metadata if "source_file" in m))
+
+st.title("Learning Tutor")
+
+if "orch" not in st.session_state:
+
+    existing_sources = get_existing_sources() #helper
+    choice = st.radio("Start from:", ["Upload a new PDF", "Use an existing document"])
+
+    if choice == "Use an existing document" and existing_sources:
+        selected = st.selectbox("choose a document", existing_sources)
+        if st.button("Start session"):
+            st.session_state.orch = Orchestrator(source_name=selected)  # no path needed
+            st.session_state.chat_history = []
+            st.session_state.thread_id = str(uuid.uuid4())
+            st.rerun()
+    elif choice == "Upload a new PDF":
+        uploaded_file = st.file_uploader("Upload a pdf", type="pdf")
+        if uploaded_file:
+            save_path = Path("./docs") / uploaded_file.name
+            save_path.parent.mkdir(exist_ok=True)
+            with open(save_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
+
+            with st.spinner("Ingesting document..."):
+                st.session_state.orch = Orchestrator(path=save_path)
+
+            st.session_state.chat_history = []
+            st.session_state.thread_id = str(uuid.uuid4())
+            st.rerun()
+else:       
+    for role, content in st.session_state.chat_history:
+        with st.chat_message(role):
+            st.write(content)
+
+    user_input = st.chat_input("Ask a question about your document")
+    if user_input:
+        if user_input.strip().lower() == "/new":
+            del st.session_state["orch"]
+            del st.session_state["chat_history"]
+            del st.session_state["thread_id"]
+            st.rerun()
+        else:    
+            st.session_state.chat_history.append(("user", user_input))
+            with st.chat_message("user"):
+                st.write(user_input)
+
+            config = {"configurable": {"thread_id": st.session_state.thread_id}}
+
+            # result = st.session_state.orch.app.invoke(
+            #     {"messages" : [("user", user_input)], "retrieved_chunks" : []},
+            #     config=config
+            # )
+
+            # response_text = result["messages"][-1].content
+
+            with st.chat_message("assistant"):
+                def token_generator():
+                    for msg_chunk, metadata in st.session_state.orch.app.stream(
+                        {"messages": [("user", user_input)], "retrieved_chunks": []},
+                        config=config,
+                        stream_mode="messages"
+                    ):
+                        if msg_chunk.content and metadata.get("langgraph_node") == 'generate':
+                            yield msg_chunk.content
+
+                response_text = st.write_stream(token_generator)
+
+            st.session_state.chat_history.append(("assistant", response_text))
+            # with st.chat_message("assistant"):
+            #     st.write(response_text)

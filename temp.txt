@@ -1,0 +1,24 @@
+for main.py
+
+"""def main():
+    orch = Orchestrator(path=Path("./docs/agi.pdf"))
+
+    config : RunnableConfig = {"configurable" : {"thread_id" : "session-1"}}
+
+    print ("Tutor ready. type 'exit' to quit.")
+    while True:
+        user_input = input("You: ")
+
+        if user_input.lower() == "exit":
+            break
+
+        result = orch.app.invoke(
+            {"messages": [("user", user_input)], "retrieved_chunks": []},
+            config=config
+        )
+        print("Tutor:", result["messages"][-1].content)
+
+
+if __name__ == "__main__":
+    main()
+"""
