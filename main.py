@@ -1,6 +1,7 @@
 from backend.shared_resource import embedding_model
 from backend.orchestrator import Orchestrator
 from langchain_core.runnables import RunnableConfig
+from openrouter.errors import TooManyRequestsResponseError
 from pathlib import Path
 import streamlit as st
 import uuid
@@ -22,9 +23,19 @@ if "orch" not in st.session_state:
         selected = st.multiselect("choose a documents", existing_sources)
 
         if st.button("Start session") and selected:
-            st.session_state.orch = Orchestrator(source_names=selected)  # no path needed
-            with st.spinner("Summarizing documents..."):
-                    st.session_state.orch.summarize_all()
+            orch = Orchestrator(source_names=selected)  # no path needed
+            try:
+                with st.spinner("Summarizing documents..."):
+                    orch.summarize_all()
+            except TooManyRequestsResponseError:
+                st.error(
+                    "You've hit OpenRouter's free-tier daily request limit. "
+                    "Try again tomorrow, switch to a different model, or add credits "
+                    "to your OpenRouter account to unlock a higher limit."
+                )
+                st.stop()
+                
+            st.session_state.orch = orch
             st.session_state.chat_history = []
             st.session_state.thread_id = str(uuid.uuid4())
             st.rerun()
@@ -48,16 +59,25 @@ if "orch" not in st.session_state:
                     # ingest each one individually first, then reconnect with all source_names
                     for p in save_paths:
                         Orchestrator(path=p)  # triggers ingestion as a side effect
-                    st.session_state.orch = Orchestrator(source_names=source_names)
+                    orch = Orchestrator(source_names=source_names)
+                try:
+                    with st.spinner("Summarizing documents..."):
+                        orch.summarize_all()
+                except TooManyRequestsResponseError:
+                    st.error(
+                        "You've hit OpenRouter's free-tier daily request limit. "
+                        "Try again tomorrow, switch to a different model, or add credits "
+                        "to your OpenRouter account to unlock a higher limit."
+                    )
+                    st.stop()
 
-                with st.spinner("Summarizing documents..."):
-                    st.session_state.orch.summarize_all()
+                st.session_state.orch = orch
                 st.session_state.chat_history = []
                 st.session_state.thread_id = str(uuid.uuid4())
                 st.rerun()
 else:
-    
-    tab_summary, tab_chat = st.tabs(["Summary", "Ask the Tutor"])
+
+    tab_summary, tab_chat, tab_flashcards = st.tabs(["Summary", "Ask the Tutor", "Flashcards"])
 
     with tab_summary:
         for source_name, summary in st.session_state.orch.summaries.items():
@@ -75,6 +95,8 @@ else:
                 del st.session_state["orch"]
                 del st.session_state["chat_history"]
                 del st.session_state["thread_id"]
+                if "flashcards" in st.session_state:
+                    del st.session_state["flashcards"]
                 st.rerun()
             else:
                 st.session_state.chat_history.append(("user", user_input))
@@ -96,3 +118,21 @@ else:
                     response_text = st.write_stream(token_generator)
 
                 st.session_state.chat_history.append(("assistant", response_text))
+
+    with tab_flashcards:
+        doc_choice = st.selectbox(
+            "Choose a document",
+            st.session_state.orch.retriever.source_names,
+            key="flashcard_doc_choice"
+        )
+        n_cards = st.slider("Number of flashcards", min_value=3, max_value=15, value=8)
+
+        if st.button("Generate flashcards"):
+            with st.spinner("Generating flashcards..."):
+                cards = st.session_state.orch.make_flashcards(doc_choice, n=n_cards)
+                st.session_state.flashcards = cards  # persist across reruns
+
+        if "flashcards" in st.session_state:
+            for i, card in enumerate(st.session_state.flashcards, 1):
+                with st.expander(f"Q{i}: {card.question}"):
+                    st.write(card.answer)

@@ -2,13 +2,18 @@ from typing import TypedDict, Annotated, NotRequired
 from langgraph.graph.message import add_messages
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
+from .flashcard_maker import FlashcardMaker
 from .retriever import Retriever
 from .summarizer import Summarizer
 from .tutor import Tutor
 from pathlib import Path
 
-tutor = Tutor(model="inclusionai/ling-3.0-flash:free")
-summarizer = Summarizer(model="inclusionai/ling-3.0-flash:free")
+
+model_name = "inclusionai/ling-3.0-tiny:free"
+
+tutor = Tutor(model=model_name)
+summarizer = Summarizer(model=model_name)
+flashcard_maker = FlashcardMaker(model=model_name) 
 
 class TutorState(TypedDict):
     messages : Annotated[list, add_messages]
@@ -45,3 +50,10 @@ class Orchestrator:
             chunks = self.retriever.get_all_chunks(source_name)
             self.summaries[source_name] = summarizer.summarize(chunks)
         return self.summaries
+
+    def make_flashcards(self, source_name, n=8):
+        summary = self.summaries.get(source_name)
+        if summary is None:
+            chunks = self.retriever.get_all_chunks(source_name)
+            summary = summarizer.summarize(chunks)
+        return flashcard_maker.generate_from_summary(summary, n=n)
