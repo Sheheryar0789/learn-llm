@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
-from langchain_openrouter import ChatOpenRouter
 from langchain_core.prompts import ChatPromptTemplate
 from typing import cast
+from backend.llm_factory import get_llm
 
 class Flashcard(BaseModel):
     question: str = Field(description="A study question testing a single concept from the material")
@@ -20,8 +20,9 @@ Material:
 
 class FlashcardMaker:
 
-    def __init__(self, model):
-        self.llm = ChatOpenRouter(model=model, temperature=0.3).with_structured_output(FlashcardSet)
+    def __init__(self, model: str = None):
+        fallback_llm = get_llm(temperature=0.3, max_tokens=1536)
+        self.llm = fallback_llm.with_structured_output(FlashcardSet)
         self.prompt = ChatPromptTemplate.from_template(FLASHCARD_PROMPT)
 
     def generate(self, chunks, n=8):

@@ -9,3 +9,9 @@ wheels/
 # Virtual environments
 .venv
 .env
+
+# Local Chroma database
+chroma_db/
+
+# Tooling and logs
+.playwright-mcp/

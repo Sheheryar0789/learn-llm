@@ -1,0 +1,346 @@
+import os
+from typing import Optional, Dict, Any, List
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
+
+_SUPABASE_AVAILABLE = False
+Client = None
+
+try:
+    from supabase import create_client, Client
+    _SUPABASE_AVAILABLE = True
+except Exception as _e:
+    print(f"[supabase_client] Supabase SDK import notice: {_e}")
+
+
+class SupabaseManager:
+    """
+    Manages Supabase Authentication, Database persistence, and Storage for Learn LLM.
+    Provides complete error-handling and fallback capability if Supabase is not configured.
+    """
+    def __init__(self, url: str = None, key: str = None):
+        self.url = (url or SUPABASE_URL or "").strip()
+        self.key = (key or SUPABASE_ANON_KEY or "").strip()
+        self.client: Optional[Any] = None
+
+        if _SUPABASE_AVAILABLE and self.url and self.key and self.url != "https://your-supabase-project.supabase.co":
+            try:
+                self.client = create_client(self.url, self.key)
+            except Exception as e:
+                print(f"[SupabaseManager] Initialization error: {e}")
+                self.client = None
+
+    def is_configured(self) -> bool:
+        """Returns True if Supabase client is properly initialized."""
+        return self.client is not None
+
+    # ================= AUTHENTICATION =================
+
+    def sign_up(self, email: str, password: str, full_name: str = "") -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": False, "error": "Supabase is not configured. Please set SUPABASE_URL and SUPABASE_ANON_KEY in .env."}
+        try:
+            res = self.client.auth.sign_up({
+                "email": email,
+                "password": password,
+                "options": {
+                    "data": {
+                        "full_name": full_name or email.split("@")[0].capitalize()
+                    }
+                }
+            })
+            if res and hasattr(res, "user") and res.user:
+                session = getattr(res, "session", None)
+                requires_confirmation = (session is None)
+                return {
+                    "success": True,
+                    "requires_confirmation": requires_confirmation,
+                    "user": {
+                        "id": res.user.id,
+                        "email": res.user.email,
+                        "full_name": full_name or email.split("@")[0].capitalize()
+                    },
+                    "session": session
+                }
+            return {"success": False, "error": "Failed to create account. Please try again."}
+        except Exception as e:
+            err_msg = str(e)
+            if "User already registered" in err_msg or "already_exists" in err_msg:
+                err_msg = "An account with this email already exists. Please sign in instead."
+            return {"success": False, "error": err_msg}
+
+    def sign_in(self, email: str, password: str) -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": False, "error": "Supabase is not configured. Please set SUPABASE_URL and SUPABASE_ANON_KEY in .env."}
+        try:
+            res = self.client.auth.sign_in_with_password({
+                "email": email,
+                "password": password
+            })
+            if res and hasattr(res, "user") and res.user:
+                session = getattr(res, "session", None)
+                user_metadata = getattr(res.user, "user_metadata", {}) or {}
+                full_name = user_metadata.get("full_name") or email.split("@")[0].capitalize()
+                return {
+                    "success": True,
+                    "user": {
+                        "id": res.user.id,
+                        "email": res.user.email,
+                        "full_name": full_name
+                    },
+                    "access_token": getattr(session, "access_token", None) if session else None,
+                    "session": session
+                }
+            return {"success": False, "error": "Invalid email or password. Please try again."}
+        except Exception as e:
+            err_msg = str(e)
+            if "Invalid login credentials" in err_msg or "invalid_credentials" in err_msg:
+                err_msg = "Invalid email or password. Please check your credentials."
+            elif "Email not confirmed" in err_msg:
+                return {"success": False, "error": "Email not confirmed. Please check your inbox for verification link.", "requires_confirmation": True}
+            return {"success": False, "error": err_msg}
+
+    def sign_out(self) -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": True}
+        try:
+            self.client.auth.sign_out()
+            return {"success": True}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def sign_in_with_google(self, redirect_to: str = "http://localhost:8501") -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": False, "error": "Supabase is not configured."}
+        try:
+            res = self.client.auth.sign_in_with_oauth({
+                "provider": "google",
+                "options": {
+                    "redirect_to": redirect_to
+                }
+            })
+            if hasattr(res, "url") and res.url:
+                return {"success": True, "url": res.url}
+            return {"success": False, "error": "Could not generate Google login URL."}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def exchange_code_for_session(self, auth_code: str) -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": False, "error": "Supabase is not configured."}
+        try:
+            res = self.client.auth.exchange_code_for_session({"auth_code": auth_code})
+            if res and hasattr(res, "user") and res.user:
+                user_metadata = getattr(res.user, "user_metadata", {}) or {}
+                return {
+                    "success": True,
+                    "user": {
+                        "id": res.user.id,
+                        "email": res.user.email,
+                        "full_name": user_metadata.get("full_name", res.user.email.split("@")[0])
+                    },
+                    "session": getattr(res, "session", None)
+                }
+            return {"success": False, "error": "Failed to exchange authorization code."}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    # ================= PROFILES =================
+
+    def get_profile(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if not self.is_configured() or not user_id:
+            return None
+        try:
+            res = self.client.table("profiles").select("*").eq("id", user_id).execute()
+            if hasattr(res, "data") and res.data:
+                return res.data[0]
+            return None
+        except Exception as e:
+            print(f"[SupabaseManager] get_profile error: {e}")
+            return None
+
+    # ================= SUPABASE STORAGE =================
+
+    def upload_file_to_storage(self, user_id: str, source_name: str, file_bytes: bytes) -> Optional[str]:
+        if not self.is_configured() or not user_id:
+            return None
+        try:
+            path = f"{user_id}/{source_name}"
+            try:
+                self.client.storage.from_("documents").remove([path])
+            except Exception:
+                pass
+            
+            import mimetypes
+            content_type, _ = mimetypes.guess_type(source_name)
+            content_type = content_type or "application/octet-stream"
+            
+            self.client.storage.from_("documents").upload(
+                path=path,
+                file=file_bytes,
+                file_options={"content-type": content_type, "upsert": "true"}
+            )
+            return path
+        except Exception as e:
+            print(f"[SupabaseManager] upload_file_to_storage error: {e}")
+            return None
+
+    def delete_file_from_storage(self, user_id: str, source_name: str) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            path = f"{user_id}/{source_name}"
+            self.client.storage.from_("documents").remove([path])
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_file_from_storage error: {e}")
+            return False
+
+    # ================= DOCUMENTS =================
+
+    def save_document(self, user_id: str, source_name: str, file_name: str, file_size: int = 0, chunk_count: int = 0, storage_path: str = None) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            data = {
+                "user_id": user_id,
+                "source_name": source_name,
+                "file_name": file_name,
+                "file_size": file_size,
+                "chunk_count": chunk_count,
+                "storage_path": storage_path or f"{user_id}/{source_name}"
+            }
+            self.client.table("user_documents").upsert(data, on_conflict="user_id, source_name").execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] save_document error: {e}")
+            return False
+
+    def delete_user_document(self, user_id: str, source_name: str) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            self.delete_file_from_storage(user_id, source_name)
+            self.client.table("user_documents").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
+            self.client.table("user_summaries").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
+            self.client.table("user_flashcards").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_user_document error: {e}")
+            return False
+
+    def get_user_documents(self, user_id: str) -> List[Dict[str, Any]]:
+        if not self.is_configured() or not user_id:
+            return []
+        try:
+            res = self.client.table("user_documents").select("*").eq("user_id", user_id).order("created_at", desc=True).execute()
+            return getattr(res, "data", []) or []
+        except Exception as e:
+            print(f"[SupabaseManager] get_user_documents error: {e}")
+            return []
+
+    # ================= SUMMARIES =================
+
+    def save_summary(self, user_id: str, source_name: str, summary_text: str) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            data = {
+                "user_id": user_id,
+                "source_name": source_name,
+                "summary_text": summary_text
+            }
+            self.client.table("user_summaries").upsert(data, on_conflict="user_id, source_name").execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] save_summary error: {e}")
+            return False
+
+    def get_user_summaries(self, user_id: str, source_name: str = None) -> List[Dict[str, Any]]:
+        if not self.is_configured() or not user_id:
+            return []
+        try:
+            query = self.client.table("user_summaries").select("*").eq("user_id", user_id)
+            if source_name:
+                query = query.eq("source_name", source_name)
+            res = query.execute()
+            return getattr(res, "data", []) or []
+        except Exception as e:
+            print(f"[SupabaseManager] get_user_summaries error: {e}")
+            return []
+
+    # ================= FLASHCARDS =================
+
+    def save_flashcards(self, user_id: str, source_name: str, flashcards: List[Dict[str, str]], is_ai_generated: bool = True) -> bool:
+        if not self.is_configured() or not user_id or not flashcards:
+            return False
+        try:
+            records = [
+                {
+                    "user_id": user_id,
+                    "source_name": source_name,
+                    "question": card.get("question", ""),
+                    "answer": card.get("answer", ""),
+                    "is_ai_generated": is_ai_generated
+                }
+                for card in flashcards
+            ]
+            self.client.table("user_flashcards").insert(records).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] save_flashcards error: {e}")
+            return False
+
+    def get_user_flashcards(self, user_id: str, source_name: str = None) -> List[Dict[str, Any]]:
+        if not self.is_configured() or not user_id:
+            return []
+        try:
+            query = self.client.table("user_flashcards").select("*").eq("user_id", user_id)
+            if source_name:
+                query = query.eq("source_name", source_name)
+            res = query.order("created_at", desc=False).execute()
+            return getattr(res, "data", []) or []
+        except Exception as e:
+            print(f"[SupabaseManager] get_user_flashcards error: {e}")
+            return []
+
+    # ================= CHAT HISTORY =================
+
+    def save_chat_message(self, user_id: str, thread_id: str, role: str, content: str, source_names: List[str] = None) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            data = {
+                "user_id": user_id,
+                "thread_id": thread_id,
+                "role": role,
+                "content": content,
+                "source_names": source_names or []
+            }
+            self.client.table("user_chat_messages").insert(data).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] save_chat_message error: {e}")
+            return False
+
+    def get_chat_history(self, user_id: str, thread_id: str) -> List[Dict[str, Any]]:
+        if not self.is_configured() or not user_id:
+            return []
+        try:
+            res = self.client.table("user_chat_messages").select("*").eq("user_id", user_id).eq("thread_id", thread_id).order("created_at", desc=False).execute()
+            return getattr(res, "data", []) or []
+        except Exception as e:
+            print(f"[SupabaseManager] get_chat_history error: {e}")
+            return []
+
+
+# Global singleton instance with exception protection
+try:
+    supabase_manager = SupabaseManager()
+except Exception as _e:
+    print(f"[supabase_client] Error instantiating SupabaseManager: {_e}")
+    supabase_manager = SupabaseManager(url="", key="")
