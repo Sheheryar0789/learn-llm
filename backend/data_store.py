@@ -26,9 +26,13 @@ class DataStore:
         self._last_mtime = self.file_path.stat().st_mtime if self.file_path.exists() else 0
 
     def _load(self) -> Dict[str, Any]:
-        if self.file_path.exists():
+        import tempfile
+        tmp_path = Path(tempfile.gettempdir()) / "learnllm_store.json"
+        target = tmp_path if tmp_path.exists() else self.file_path
+
+        if target.exists():
             try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
+                with open(target, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     for k in DEFAULT_STORE:
                         if k not in data:
@@ -39,9 +43,13 @@ class DataStore:
         return json.loads(json.dumps(DEFAULT_STORE))
 
     def _reload_if_needed(self):
-        if self.file_path.exists():
+        import tempfile
+        tmp_path = Path(tempfile.gettempdir()) / "learnllm_store.json"
+        target = tmp_path if tmp_path.exists() else self.file_path
+
+        if target.exists():
             try:
-                mtime = self.file_path.stat().st_mtime
+                mtime = target.stat().st_mtime
                 if not hasattr(self, "_last_mtime") or mtime != self._last_mtime:
                     self._data = self._load()
                     self._last_mtime = mtime
@@ -54,6 +62,17 @@ class DataStore:
                 json.dump(self._data, f, indent=2, ensure_ascii=False)
             if self.file_path.exists():
                 self._last_mtime = self.file_path.stat().st_mtime
+        except OSError:
+            # Fallback for Vercel/serverless read-only filesystems
+            try:
+                import tempfile
+                tmp_path = Path(tempfile.gettempdir()) / "learnllm_store.json"
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(self._data, f, indent=2, ensure_ascii=False)
+                self.file_path = tmp_path
+                self._last_mtime = self.file_path.stat().st_mtime
+            except Exception as e:
+                print(f"[DataStore] Serverless storage fallback error: {e}")
         except Exception as e:
             print(f"[DataStore] Error saving data file: {e}")
 

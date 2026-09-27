@@ -2,11 +2,11 @@ from typing import List
 from langchain_community.document_loaders import PyMuPDFLoader
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api.formatters import TextFormatter
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from pathlib import Path
 import hashlib
-from .shared_resource import tokenizer, embedding_model, splitter
+from .shared_resource import get_splitter, get_embeddings
+from .supabase_client import supabase_manager
 
 
 class Ingestor:
@@ -91,36 +91,31 @@ class Ingestor:
         return [Document(page_content=text, metadata={"source": url})]
 
     @staticmethod
-    def delete_document_chunks(source_name: str, user_id: str, persist_directory: str = "./chroma_db"):
+    def delete_document_chunks(source_name: str, user_id: str, persist_directory: str = None):
         """
-        Deletes any previously stored chunks for a specific document & user to prevent stale/duplicate vectors.
+        Deletes any previously stored chunks for a specific document & user in Supabase pgvector.
         """
         if not user_id or user_id.strip() == "guest":
             raise ValueError("user_id is required and cannot be guest.")
         try:
-            vector_store = Chroma(
-                persist_directory=persist_directory,
-                embedding_function=embedding_model,
-            )
-            # Find and delete matching vector IDs
-            existing = vector_store.get(
-                where={"$and": [{"source_file": source_name}, {"user_id": user_id}]}
-            )
-            if existing and existing.get("ids"):
-                vector_store.delete(ids=existing["ids"])
-                print(f"[Ingestor] Deleted {len(existing['ids'])} existing chunks for '{source_name}' (user: {user_id})")
+            supabase_manager.delete_document_chunks(user_id=user_id, source_name=source_name)
+            print(f"[Ingestor] Deleted pgvector chunks for '{source_name}' (user: {user_id})")
         except Exception as e:
-            print(f"[Ingestor] Notice during chunk deletion check: {e}")
+            print(f"[Ingestor] Notice during chunk deletion: {e}")
 
     @staticmethod
-    def chunk_and_store(documents: List[Document], source_name: str, user_id: str, persist_directory: str = "./chroma_db"):
+    def chunk_and_store(documents: List[Document], source_name: str, user_id: str, persist_directory: str = None):
+        """
+        Splits documents with lightweight splitter, generates API embeddings,
+        and saves chunks into Supabase pgvector table. Zero local Chroma dependency!
+        """
         if not user_id or user_id.strip() == "guest":
             raise ValueError("user_id is required and cannot be guest.")
 
         # Purge existing chunks for this user & source first
-        Ingestor.delete_document_chunks(source_name, user_id=user_id, persist_directory=persist_directory)
+        Ingestor.delete_document_chunks(source_name, user_id=user_id)
 
-        chunks = splitter.split_documents(documents)
+        chunks = get_splitter().split_documents(documents)
 
         for i, chunk in enumerate(chunks):
             chunk.metadata["source_file"] = source_name
@@ -131,17 +126,28 @@ class Ingestor:
 
         print(f"[Ingestor] {len(documents)} pages -> {len(chunks)} chunks for '{source_name}' (User: {user_id})")
 
-        ids = [
-            hashlib.md5(f"{user_id}-{source_name}-{i}".encode()).hexdigest()
-            for i in range(len(chunks))
-        ]
+        texts = [chunk.page_content for chunk in chunks]
+        embeddings = get_embeddings(texts)
 
-        vector_store = Chroma.from_documents(
-            documents=chunks,
-            embedding=embedding_model,
-            persist_directory=persist_directory,
-            ids=ids,
-        )
+        records = []
+        for i, (chunk, emb) in enumerate(zip(chunks, embeddings)):
+            chunk_id = hashlib.md5(f"{user_id}-{source_name}-{i}".encode()).hexdigest()
+            records.append({
+                "id": chunk_id,
+                "user_id": user_id,
+                "source_file": source_name,
+                "chunk_index": i,
+                "page_number": chunk.metadata.get("page_number", 1),
+                "content": chunk.page_content,
+                "metadata": chunk.metadata,
+                "embedding": emb
+            })
 
-        print("[Ingestor] Document successfully embedded & stored in Chroma.")
-        return vector_store, len(chunks)
+        success = supabase_manager.save_document_chunks(user_id=user_id, chunks=records)
+        if success:
+            print(f"[Ingestor] Successfully saved {len(records)} chunks into Supabase pgvector.")
+        else:
+            print(f"[Ingestor] Warning: could not persist chunks to Supabase pgvector.")
+
+        return None, len(chunks)
+

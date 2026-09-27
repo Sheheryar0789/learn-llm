@@ -107,3 +107,24 @@ def auth_reset_password_for_email(email: str, redirect_to: str = "http://localho
         return supabase_manager.reset_password_for_email(email, redirect_to)
     return {"success": False, "error": "Database unavailable"}
 
+def sync_document_chunks(user_id: str, chunks: List[Dict[str, Any]]) -> bool:
+    if supabase_manager and user_id:
+        return supabase_manager.save_document_chunks(user_id, chunks)
+    return False
+
+def purge_document_chunks(user_id: str, source_name: str) -> bool:
+    if supabase_manager and user_id:
+        return supabase_manager.delete_document_chunks(user_id, source_name)
+    return False
+
+def fetch_document_chunks(user_id: str, source_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    if supabase_manager and user_id:
+        return supabase_manager.get_document_chunks(user_id, source_names)
+    return []
+
+def match_document_chunks(query_embedding: List[float], user_id: str, source_names: Optional[List[str]] = None, match_count: int = 8) -> List[Dict[str, Any]]:
+    if supabase_manager and user_id:
+        return supabase_manager.match_chunks_vector(query_embedding, user_id, source_names, match_count)
+    return []
+
+

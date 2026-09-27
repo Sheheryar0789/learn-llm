@@ -24,8 +24,21 @@ from backend.db import (
 )
 from backend.llm_factory import get_llm
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
+import tempfile
+
+def get_docs_dir() -> Path:
+    """Returns local storage path with fallback to /tmp for serverless/Vercel environments."""
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        p = Path(tempfile.gettempdir()) / "learnllm_docs"
+    else:
+        p = Path("./docs")
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        p = Path(tempfile.gettempdir()) / "learnllm_docs"
+        p.mkdir(parents=True, exist_ok=True)
+    return p
 
 app = FastAPI(title="Learn LLM API", version="2.5.0")
 
@@ -258,6 +271,15 @@ def cascade_delete_session_data(uid: str, session: Dict[str, Any], remaining_use
 
 
 # ================= API ROUTES =================
+
+@app.get("/")
+def root_check():
+    return {
+        "status": "online",
+        "service": "Learn LLM API",
+        "version": "2.5.0",
+        "runtime": "Vercel Serverless" if os.getenv("VERCEL") else "FastAPI"
+    }
 
 @app.get("/api/health")
 def health_check():
@@ -772,16 +794,14 @@ def list_documents(user_id: str = Query(...)):
         if "source_name" in d:
             sources.add(d["source_name"])
 
-    # Fetch from Chroma vector store strictly scoped to user_id
+    # Fetch from Supabase pgvector document_chunks strictly scoped to user_id
     try:
-        store = Chroma(persist_directory="./chroma_db", embedding_function=embedding_model)
-        filter_where = {"user_id": uid}
-        all_metadata = store.get(where=filter_where).get("metadatas", [])
-        for m in all_metadata:
-            if "source_file" in m:
-                sources.add(m["source_file"])
+        chunks = supabase_manager.get_document_chunks(uid)
+        for c in chunks:
+            if "source_file" in c:
+                sources.add(c["source_file"])
     except Exception as e:
-        print(f"[API] Error fetching documents from Chroma: {e}")
+        print(f"[API] Error fetching documents from Supabase pgvector: {e}")
 
     # Also include documents attached to sessions
     user_sessions = data_store.get_sessions(uid)
@@ -888,7 +908,7 @@ async def upload_documents(
         file_bytes = await uploaded_file.read()
 
         # Isolate local disk storage per user to prevent collision or data leak
-        save_path = Path("./docs") / uid / source_name
+        save_path = get_docs_dir() / uid / source_name
         save_path.parent.mkdir(parents=True, exist_ok=True)
         with open(save_path, "wb") as f:
             f.write(file_bytes)

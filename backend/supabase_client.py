@@ -228,6 +228,7 @@ class SupabaseManager:
             return False
         try:
             self.delete_file_from_storage(user_id, source_name)
+            self.delete_document_chunks(user_id, source_name)
             self.client.table("user_documents").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
             self.client.table("user_summaries").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
             self.client.table("user_flashcards").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
@@ -244,6 +245,121 @@ class SupabaseManager:
             return getattr(res, "data", []) or []
         except Exception as e:
             print(f"[SupabaseManager] get_user_documents error: {e}")
+            return []
+
+    # ================= PGVECTOR DOCUMENT CHUNKS =================
+
+    def save_document_chunks(self, user_id: str, chunks: List[Dict[str, Any]]) -> bool:
+        """Saves or updates document vector chunks in Supabase pgvector table in batches."""
+        if not self.is_configured() or not user_id or not chunks:
+            return False
+        try:
+            batch_size = 50
+            for i in range(0, len(chunks), batch_size):
+                batch = chunks[i:i + batch_size]
+                self.client.table("document_chunks").upsert(batch, on_conflict="id").execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] save_document_chunks error: {e}")
+            return False
+
+    def delete_document_chunks(self, user_id: str, source_name: str) -> bool:
+        """Deletes all vector chunks for a specific document and user."""
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            self.client.table("document_chunks").delete().eq("user_id", user_id).eq("source_file", source_name).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_document_chunks error: {e}")
+            return False
+
+    def get_document_chunks(self, user_id: str, source_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """Retrieves raw chunks for BM25 keyword indexing and inspection."""
+        if not self.is_configured() or not user_id:
+            return []
+        try:
+            query = self.client.table("document_chunks").select("id, content, source_file, chunk_index, page_number, metadata").eq("user_id", user_id)
+            if source_names:
+                query = query.in_("source_file", source_names)
+            res = query.order("chunk_index", desc=False).execute()
+            return getattr(res, "data", []) or []
+        except Exception as e:
+            print(f"[SupabaseManager] get_document_chunks error: {e}")
+            return []
+
+    def match_chunks_vector(
+        self,
+        query_embedding: List[float],
+        user_id: str,
+        source_names: Optional[List[str]] = None,
+        match_count: int = 8
+    ) -> List[Dict[str, Any]]:
+        """
+        Executes pgvector similarity search via Supabase RPC 'match_document_chunks'.
+        Falls back to in-memory cosine ranking if the RPC function hasn't been migrated yet.
+        """
+        if not self.is_configured() or not user_id or not query_embedding:
+            return []
+
+        # 1. Try Supabase RPC match_document_chunks
+        try:
+            params = {
+                "query_embedding": query_embedding,
+                "match_count": match_count,
+                "filter_user_id": user_id,
+                "filter_source_names": source_names if source_names else None
+            }
+            res = self.client.rpc("match_document_chunks", params).execute()
+            if hasattr(res, "data") and res.data:
+                return res.data
+        except Exception as e:
+            print(f"[SupabaseManager] RPC match_document_chunks notice: {e}. Using fast fallback ranking...")
+
+        # 2. Resilient fallback: fetch chunks and compute cosine similarity in Python
+        try:
+            query = self.client.table("document_chunks").select("id, content, source_file, chunk_index, page_number, metadata, embedding").eq("user_id", user_id)
+            if source_names:
+                query = query.in_("source_file", source_names)
+            res = query.execute()
+            rows = getattr(res, "data", []) or []
+            if not rows:
+                return []
+
+            import math
+            def cosine_sim(a: List[float], b: List[float]) -> float:
+                if not a or not b or len(a) != len(b):
+                    return 0.0
+                dot = sum(x * y for x, y in zip(a, b))
+                norm_a = math.sqrt(sum(x * x for x in a))
+                norm_b = math.sqrt(sum(y * y for y in b))
+                if norm_a == 0 or norm_b == 0:
+                    return 0.0
+                return dot / (norm_a * norm_b)
+
+            scored = []
+            for r in rows:
+                emb = r.get("embedding")
+                if isinstance(emb, str):
+                    try:
+                        emb = [float(x.strip()) for x in emb.strip("[]()").split(",") if x.strip()]
+                    except Exception:
+                        emb = []
+                score = cosine_sim(query_embedding, emb) if emb else 0.0
+                scored.append({
+                    "id": r.get("id"),
+                    "content": r.get("content", ""),
+                    "source_file": r.get("source_file", ""),
+                    "chunk_index": r.get("chunk_index", 0),
+                    "page_number": r.get("page_number", 1),
+                    "metadata": r.get("metadata", {}),
+                    "similarity": score
+                })
+
+            scored.sort(key=lambda x: x["similarity"], reverse=True)
+            return scored[:match_count]
+        except Exception as e:
+            print(f"[SupabaseManager] Fallback match_chunks_vector error: {e}")
             return []
 
     # ================= SUMMARIES =================

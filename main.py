@@ -12,7 +12,7 @@ from openrouter.errors import TooManyRequestsResponseError # openrouter error ca
 from pathlib import Path #for paths
 import streamlit as st # ui engine
 import uuid # for giving a unique id
-from langchain_chroma import Chroma #vector database
+from backend.db import fetch_document_chunks
 
 st.set_page_config(page_title="Learning Tutor", page_icon="🎓", layout="wide")
 
@@ -58,14 +58,12 @@ def get_existing_sources(user_id: str, persist_directory="./chroma_db"):
         if "source_name" in d:
             sources.add(d["source_name"])
 
-    # Fetch from Chroma vector store
+    # Fetch from Supabase pgvector document chunks
     try:
-        store = Chroma(persist_directory=persist_directory, embedding_function=embedding_model)
-        filter_where = {"user_id": user_id}
-        all_metadata = store.get(where=filter_where).get("metadatas", [])
-        for m in all_metadata:
-            if "source_file" in m:
-                sources.add(m["source_file"])
+        chunks = fetch_document_chunks(user_id)
+        for c in chunks:
+            if "source_file" in c:
+                sources.add(c["source_file"])
     except Exception as e:
         pass
 

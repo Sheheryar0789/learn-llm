@@ -146,6 +146,91 @@ CREATE POLICY "User storage select policy"
 ON storage.objects FOR SELECT 
 USING (bucket_id = 'documents' AND auth.uid()::text = (storage.foldername(name))[1]);
 
+-- User Storage Policies
 CREATE POLICY "User storage delete policy" 
 ON storage.objects FOR DELETE 
 USING (bucket_id = 'documents' AND auth.uid()::text = (storage.foldername(name))[1]);
+
+-- ==========================================
+-- 7. PGVECTOR SETUP FOR DOCUMENT CHUNKS (RAG)
+-- Enables high-performance serverless vector search
+-- ==========================================
+
+-- Enable pgvector extension
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- Document chunks table with vector embeddings
+CREATE TABLE IF NOT EXISTS public.document_chunks (
+    id TEXT PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    source_file TEXT NOT NULL,
+    chunk_index INT DEFAULT 0,
+    page_number INT DEFAULT 1,
+    content TEXT NOT NULL,
+    metadata JSONB DEFAULT '{}'::jsonb,
+    embedding vector,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Fast lookup indexes
+CREATE INDEX IF NOT EXISTS idx_doc_chunks_user_source 
+ON public.document_chunks(user_id, source_file);
+
+CREATE INDEX IF NOT EXISTS idx_doc_chunks_user_id 
+ON public.document_chunks(user_id);
+
+-- RLS policies for document_chunks
+ALTER TABLE public.document_chunks ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Users can view own document chunks" 
+ON public.document_chunks FOR SELECT 
+USING (auth.uid() = user_id OR auth.uid() IS NULL);
+
+CREATE POLICY "Users can insert own document chunks" 
+ON public.document_chunks FOR INSERT 
+WITH CHECK (auth.uid() = user_id OR auth.uid() IS NULL);
+
+CREATE POLICY "Users can update own document chunks" 
+ON public.document_chunks FOR UPDATE 
+USING (auth.uid() = user_id OR auth.uid() IS NULL);
+
+CREATE POLICY "Users can delete own document chunks" 
+ON public.document_chunks FOR DELETE 
+USING (auth.uid() = user_id OR auth.uid() IS NULL);
+
+-- ==========================================
+-- PGVECTOR MATCH FUNCTION (RPC)
+-- ==========================================
+CREATE OR REPLACE FUNCTION public.match_document_chunks (
+  query_embedding vector,
+  match_count int DEFAULT 8,
+  filter_user_id uuid DEFAULT NULL,
+  filter_source_names text[] DEFAULT NULL
+) RETURNS TABLE (
+  id text,
+  content text,
+  source_file text,
+  chunk_index int,
+  page_number int,
+  metadata jsonb,
+  similarity float
+) LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY
+  SELECT
+    dc.id,
+    dc.content,
+    dc.source_file,
+    dc.chunk_index,
+    dc.page_number,
+    dc.metadata,
+    (1 - (dc.embedding <=> query_embedding))::float AS similarity
+  FROM public.document_chunks dc
+  WHERE
+    (filter_user_id IS NULL OR dc.user_id = filter_user_id)
+    AND (filter_source_names IS NULL OR dc.source_file = ANY(filter_source_names))
+  ORDER BY dc.embedding <=> query_embedding
+  LIMIT match_count;
+END;
+$$;
+
