@@ -11,13 +11,13 @@ import {
   X, 
   Check 
 } from 'lucide-react';
-import { truncateMiddle } from '../utils/formatters';
+import { truncateMiddle, cleanLatexAndArrows } from '../utils/formatters';
 
 export default function FlashcardsTab({
   session,
   user,
   settings = {},
-  API_BASE = 'http://localhost:8000',
+  API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000',
   onFlashcardReviewed
 }) {
   const sessionDocs = session?.source_names || [];
@@ -301,7 +301,7 @@ export default function FlashcardsTab({
                     <span className="text-[11px] font-mono text-[#888888] dark:text-[#a3a3a3]">{currentIndex + 1} / {cards.length}</span>
                   </div>
                   <p className="my-auto text-lg md:text-xl font-medium text-[#1a1a1a] dark:text-[#f5f5f5] text-center leading-relaxed">
-                    {currentCard?.question}
+                    {cleanLatexAndArrows(currentCard?.question)}
                   </p>
                   <span className="text-xs text-[#888888] dark:text-[#737373] text-center">Click or press Space to reveal answer</span>
                 </>
@@ -313,7 +313,7 @@ export default function FlashcardsTab({
                     <span className="text-[11px] font-mono text-[#2b5747] dark:text-[#34d399]">{currentIndex + 1} / {cards.length}</span>
                   </div>
                   <p className="my-auto text-base md:text-lg font-normal text-[#1a1a1a] dark:text-[#f5f5f5] text-center leading-relaxed">
-                    {currentCard?.answer}
+                    {cleanLatexAndArrows(currentCard?.answer)}
                   </p>
                   <span className="text-xs text-[#888888] dark:text-[#737373] text-center">Click or press Space to flip back</span>
                 </>

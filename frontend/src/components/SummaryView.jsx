@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { BookOpen, Copy, Check, FileText, Sparkles, Clock, Layers, Bookmark } from 'lucide-react';
-import { truncateMiddle, formatDate } from '../utils/formatters';
+import { truncateMiddle, formatDate, cleanLatexAndArrows } from '../utils/formatters';
 
 // Inline Markdown & Typography Formatter
 function formatInline(text) {
   if (!text) return '';
-  // Match bold, italic, inline code, and LaTeX math like $\sigma$
-  const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|\$[^\$]+?\$)/g);
+  const cleaned = cleanLatexAndArrows(text);
+  // Match bold, italic, inline code, arrows, and remaining LaTeX math
+  const parts = cleaned.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|\$[^\$]+?\$|[←→↔⇐⇒↑↓])/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
@@ -29,6 +30,13 @@ function formatInline(text) {
         </code>
       );
     }
+    if (/^[←→↔⇐⇒↑↓]$/.test(part)) {
+      return (
+        <span key={idx} className="inline-block mx-0.5 font-bold text-sm sm:text-base text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
+          {part}
+        </span>
+      );
+    }
     if (part.startsWith('$') && part.endsWith('$')) {
       return (
         <span key={idx} className="font-mono text-xs font-semibold bg-[#e8efeb] dark:bg-[#142920] px-1.5 py-0.5 rounded text-[#2b5747] dark:text-[#34d399]">
@@ -44,9 +52,11 @@ function formatInline(text) {
 function RichSummaryContent({ content }) {
   if (!content) return null;
 
+  const cleanedContent = cleanLatexAndArrows(content);
   // Split into logical blocks
-  const rawBlocks = content.split(/\n\n+/);
+  const rawBlocks = cleanedContent.split(/\n\n+/);
   const elements = [];
+
 
   rawBlocks.forEach((block, bIdx) => {
     const trimmed = block.trim();
@@ -181,7 +191,7 @@ export default function SummaryView({
   session,
   user,
   settings = {},
-  API_BASE = 'http://localhost:8000',
+  API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000',
   onGenerateSummary
 }) {
   const [copied, setCopied] = useState(false);

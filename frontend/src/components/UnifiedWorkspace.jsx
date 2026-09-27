@@ -15,13 +15,14 @@ import {
 import SummaryView from './SummaryView';
 import QuizTab from './QuizTab';
 import FlashcardsTab from './FlashcardsTab';
-import { truncateMiddle } from '../utils/formatters';
+import { truncateMiddle, cleanLatexAndArrows } from '../utils/formatters';
 
 // Lightweight Markdown Formatter for AI answers
 function FormattedText({ content }) {
   if (!content) return null;
 
-  const lines = content.split('\n');
+  const cleanedContent = cleanLatexAndArrows(content);
+  const lines = cleanedContent.split('\n');
   const elements = [];
   let currentList = [];
 
@@ -41,7 +42,8 @@ function FormattedText({ content }) {
   };
 
   const formatInline = (text) => {
-    const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`)/g);
+    const cleaned = cleanLatexAndArrows(text);
+    const parts = cleaned.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|[←→↔⇐⇒↑↓])/g);
     return parts.map((part, idx) => {
       if (part.startsWith('**') && part.endsWith('**')) {
         return <strong key={idx} className="font-semibold text-[#1a1a1a] dark:text-[#f8fafc]">{part.slice(2, -2)}</strong>;
@@ -52,9 +54,17 @@ function FormattedText({ content }) {
       if (part.startsWith('`') && part.endsWith('`')) {
         return <code key={idx} className="bg-[#f5f5f3] dark:bg-[#334155] px-1 py-0.5 rounded text-[11px] font-mono text-[#2b5747] dark:text-[#34d399]">{part.slice(1, -1)}</code>;
       }
+      if (/^[←→↔⇐⇒↑↓]$/.test(part)) {
+        return (
+          <span key={idx} className="inline-block mx-0.5 font-bold text-sm sm:text-base text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
+            {part}
+          </span>
+        );
+      }
       return part;
     });
   };
+
 
   lines.forEach((line, index) => {
     const trimmed = line.trim();
@@ -112,7 +122,7 @@ export default function UnifiedWorkspace({
   onBack,
   onMoveSession,
   onRenameSession,
-  API_BASE = 'http://localhost:8000',
+  API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000',
   onMetricRecorded
 }) {
   // 4 Primary Unified Sub-tabs: 'summary' | 'chat' | 'quiz' | 'flashcards'

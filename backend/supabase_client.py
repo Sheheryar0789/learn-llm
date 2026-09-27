@@ -340,6 +340,48 @@ class SupabaseManager:
             print(f"[SupabaseManager] get_chat_history error: {e}")
             return []
 
+    def delete_user_chat_history(self, user_id: str, thread_id: str) -> bool:
+        if not self.is_configured() or not user_id or not thread_id:
+            return False
+        try:
+            self.client.table("user_chat_messages").delete().eq("user_id", user_id).eq("thread_id", thread_id).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_user_chat_history error: {e}")
+            return False
+
+    def delete_user_flashcards(self, user_id: str, source_name: str) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            query = self.client.table("user_flashcards").delete().eq("user_id", user_id)
+            if source_name:
+                query = query.eq("source_name", source_name)
+            query.execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_user_flashcards error: {e}")
+            return False
+
+    def delete_user_summary(self, user_id: str, source_name: str) -> bool:
+        if not self.is_configured() or not user_id:
+            return False
+        try:
+            self.client.table("user_summaries").delete().eq("user_id", user_id).eq("source_name", source_name).execute()
+            return True
+        except Exception as e:
+            print(f"[SupabaseManager] delete_user_summary error: {e}")
+            return False
+
+    def reset_password_for_email(self, email: str, redirect_to: str = "http://localhost:5173") -> Dict[str, Any]:
+        if not self.is_configured():
+            return {"success": False, "error": "Supabase not configured"}
+        try:
+            self.client.auth.reset_password_for_email(email.strip(), {"redirect_to": redirect_to})
+            return {"success": True}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
 
 # Global singleton instance with exception protection
 try:

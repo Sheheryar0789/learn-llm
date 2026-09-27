@@ -13,13 +13,17 @@ DEFAULT_STORE = {
     "sessions": {},  # user_id -> [ {id, title, folder_id, source_names, created_at, updated_at, thread_id, summaries} ]
     "metrics": {},   # user_id -> {flashcards_reviewed: int, flashcards_created: int, quizzes_completed: int}
     "profiles": {},  # user_id -> {full_name: str, avatar_url: str}
-    "users": {}      # email -> {id, email, password, full_name, created_at}
+    "users": {},     # email -> {id, email, password, full_name, created_at}
+    "reset_tokens": {}, # token -> {email, expires_at, used, created_at}
+    "quizzes": {},      # session_id -> {user_id, session_id, quiz, saved_at}
+    "flashcards": {}    # session_id -> {user_id, session_id, flashcards, saved_at}
 }
 
 class DataStore:
     def __init__(self, file_path: Path = DATA_FILE):
         self.file_path = file_path
         self._data = self._load()
+        self._last_mtime = self.file_path.stat().st_mtime if self.file_path.exists() else 0
 
     def _load(self) -> Dict[str, Any]:
         if self.file_path.exists():
@@ -34,18 +38,32 @@ class DataStore:
                 print(f"[DataStore] Error loading data file: {e}")
         return json.loads(json.dumps(DEFAULT_STORE))
 
+    def _reload_if_needed(self):
+        if self.file_path.exists():
+            try:
+                mtime = self.file_path.stat().st_mtime
+                if not hasattr(self, "_last_mtime") or mtime != self._last_mtime:
+                    self._data = self._load()
+                    self._last_mtime = mtime
+            except Exception:
+                pass
+
     def _save(self):
         try:
             with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(self._data, f, indent=2, ensure_ascii=False)
+            if self.file_path.exists():
+                self._last_mtime = self.file_path.stat().st_mtime
         except Exception as e:
             print(f"[DataStore] Error saving data file: {e}")
+
 
     # ================= FOLDERS =================
 
     def get_folders(self, user_id: str) -> List[Dict[str, Any]]:
         if not user_id or user_id == "guest":
             raise ValueError("user_id is required and cannot be guest.")
+        self._reload_if_needed()
         user_folders = self._data["folders"].get(user_id, [])
         # Ensure Default folder always exists as the first folder
         has_default = any(f.get("id") == "default" or f.get("name") == "Default" for f in user_folders)
@@ -110,12 +128,19 @@ class DataStore:
         remaining_sessions = [s for s in user_sessions if s.get("folder_id") != folder_id]
         self._data["sessions"][user_id] = remaining_sessions
 
+        # Purge quiz & flashcards for each deleted session
+        for s in deleted_sessions:
+            s_id = s["id"]
+            self._data.get("quizzes", {}).pop(s_id, None)
+            self._data.get("flashcards", {}).pop(s_id, None)
+
         self._save()
         return {
             "success": True,
             "deleted_folder_id": folder_id,
             "deleted_sessions_count": len(deleted_sessions),
-            "deleted_session_ids": [s["id"] for s in deleted_sessions]
+            "deleted_session_ids": [s["id"] for s in deleted_sessions],
+            "deleted_sessions": deleted_sessions
         }
 
     # ================= SESSIONS =================
@@ -123,6 +148,7 @@ class DataStore:
     def get_sessions(self, user_id: str) -> List[Dict[str, Any]]:
         if not user_id or user_id == "guest":
             raise ValueError("user_id is required and cannot be guest.")
+        self._reload_if_needed()
         sessions = self._data["sessions"].get(user_id, [])
         folders = {f["id"]: f["name"] for f in self.get_folders(user_id)}
         
@@ -257,16 +283,56 @@ class DataStore:
                 return s
         return None
 
-    def delete_session(self, user_id: str, session_id: str) -> bool:
+    def delete_session(self, user_id: str, session_id: str) -> Optional[Dict[str, Any]]:
         if not user_id or user_id == "guest":
             raise ValueError("user_id is required and cannot be guest.")
         user_sessions = self._data["sessions"].get(user_id, [])
-        initial_len = len(user_sessions)
+        target = next((s for s in user_sessions if s["id"] == session_id), None)
+        if not target:
+            return None
         self._data["sessions"][user_id] = [s for s in user_sessions if s["id"] != session_id]
-        if len(self._data["sessions"][user_id]) < initial_len:
-            self._save()
-            return True
-        return False
+        
+        # Purge session quiz & flashcards stored in data_store
+        self._data.get("quizzes", {}).pop(session_id, None)
+        self._data.get("flashcards", {}).pop(session_id, None)
+        self._save()
+        return target
+
+    def save_session_quiz(self, user_id: str, session_id: str, quiz_data: Dict[str, Any]):
+        if "quizzes" not in self._data:
+            self._data["quizzes"] = {}
+        self._data["quizzes"][session_id] = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "quiz": quiz_data,
+            "saved_at": datetime.now(timezone.utc).isoformat()
+        }
+        self._save()
+
+    def get_session_quiz(self, user_id: str, session_id: str) -> Optional[Dict[str, Any]]:
+        self._reload_if_needed()
+        q_record = self._data.get("quizzes", {}).get(session_id)
+        if q_record and q_record.get("user_id") == user_id:
+            return q_record.get("quiz")
+        return None
+
+    def save_session_flashcards(self, user_id: str, session_id: str, flashcards: List[Dict[str, Any]]):
+        if "flashcards" not in self._data:
+            self._data["flashcards"] = {}
+        self._data["flashcards"][session_id] = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "flashcards": flashcards,
+            "saved_at": datetime.now(timezone.utc).isoformat()
+        }
+        self._save()
+
+    def get_session_flashcards(self, user_id: str, session_id: str) -> Optional[List[Dict[str, Any]]]:
+        self._reload_if_needed()
+        fc_record = self._data.get("flashcards", {}).get(session_id)
+        if fc_record and fc_record.get("user_id") == user_id:
+            return fc_record.get("flashcards")
+        return None
 
     # ================= METRICS =================
 
@@ -436,6 +502,7 @@ class DataStore:
         }
 
     def authenticate_user(self, email: str, password: str) -> Dict[str, Any]:
+        self._reload_if_needed()
         email_clean = email.strip().lower()
         if not self.validate_email_format(email_clean):
             return {"success": False, "error": "Invalid email address format."}
@@ -447,6 +514,13 @@ class DataStore:
             return {"success": False, "error": "No account found with this email. Please check your credentials or create an account."}
         
         user_record = users[email_clean]
+        if user_record.get("auth_provider") == "google":
+            return {
+                "success": False,
+                "error": "This account was registered with Google. Please use 'Continue with Google' to sign in.",
+                "is_google_user": True
+            }
+
         stored_hash = user_record.get("password_hash") or user_record.get("password")
         salt = user_record.get("salt")
 
@@ -469,6 +543,202 @@ class DataStore:
                 "avatar_url": user_record.get("avatar_url", "")
             }
         }
+
+    # ================= PASSWORD RESET & GOOGLE OAUTH HELPERS =================
+
+    def record_user(
+        self,
+        email: str,
+        user_id: Optional[str] = None,
+        full_name: str = "",
+        password: str = "",
+        auth_provider: str = "email",
+        avatar_url: str = ""
+    ) -> Dict[str, Any]:
+        """
+        Guarantees that a user account is persistently recorded and synchronized in local storage.
+        Invoked on Supabase signup, Supabase login, OAuth exchanges, and profile sync.
+        """
+        self._reload_if_needed()
+        if not email or not self.validate_email_format(email):
+            return {"success": False, "error": "Invalid email address format."}
+
+        email_clean = email.strip().lower()
+        if "users" not in self._data:
+            self._data["users"] = {}
+
+        existing = self._data["users"].get(email_clean)
+        uid = user_id or (existing.get("id") if existing else str(uuid.uuid4()))
+        name = full_name.strip() if full_name and full_name.strip() else (existing.get("full_name") if existing else email_clean.split("@")[0].capitalize())
+
+        password_hash = ""
+        salt = ""
+        if password:
+            password_hash, salt = self._hash_password(password)
+        elif existing:
+            password_hash = existing.get("password_hash", "")
+            salt = existing.get("salt", "")
+
+        user_record = {
+            "id": uid,
+            "email": email_clean,
+            "password_hash": password_hash,
+            "salt": salt,
+            "full_name": name,
+            "avatar_url": avatar_url or (existing.get("avatar_url", "") if existing else ""),
+            "auth_provider": auth_provider or (existing.get("auth_provider", "email") if existing else "email"),
+            "created_at": existing.get("created_at") if existing else datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }
+
+        self._data["users"][email_clean] = user_record
+        self.update_profile(uid, full_name=name, avatar_url=avatar_url)
+        self.get_folders(uid)
+        if uid not in self._data.get("sessions", {}):
+            self._data.setdefault("sessions", {})[uid] = []
+        if uid not in self._data.get("metrics", {}):
+            self._data.setdefault("metrics", {})[uid] = {
+                "flashcards_reviewed": 0,
+                "flashcards_created": 0,
+                "quizzes_completed": 0
+            }
+
+        self._save()
+        return {"success": True, "user": user_record}
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        if not email:
+            return None
+        self._reload_if_needed()
+        email_clean = email.strip().lower()
+        users = self._data.get("users", {})
+        if email_clean in users:
+            return users[email_clean]
+        # Case-insensitive and trimmed lookup fallback
+        for k, v in users.items():
+            if k.strip().lower() == email_clean:
+                return v
+        return None
+
+    def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if not user_id:
+            return None
+        self._reload_if_needed()
+        for u in self._data.get("users", {}).values():
+            if u.get("id") == user_id:
+                return u
+        return None
+
+    def is_google_user(self, email: str) -> bool:
+        user_record = self.get_user_by_email(email)
+        if user_record:
+            return user_record.get("auth_provider") == "google"
+        return False
+
+    def register_or_update_google_user(
+        self,
+        email: str,
+        user_id: str,
+        full_name: str = "",
+        avatar_url: str = ""
+    ) -> Dict[str, Any]:
+        email_clean = email.strip().lower()
+        name = full_name.strip() if full_name and full_name.strip() else email_clean.split("@")[0].capitalize()
+        if "users" not in self._data:
+            self._data["users"] = {}
+
+        existing = self._data["users"].get(email_clean)
+        if existing:
+            existing["auth_provider"] = "google"
+            if full_name:
+                existing["full_name"] = name
+            if avatar_url:
+                existing["avatar_url"] = avatar_url
+            self.update_profile(existing["id"], full_name=name, avatar_url=avatar_url)
+            self._save()
+            return existing
+
+        user_record = {
+            "id": user_id,
+            "email": email_clean,
+            "auth_provider": "google",
+            "password_hash": "",
+            "salt": "",
+            "full_name": name,
+            "avatar_url": avatar_url,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        self._data["users"][email_clean] = user_record
+        self.update_profile(user_id, full_name=name, avatar_url=avatar_url)
+
+        self._data.setdefault("folders", {})[user_id] = [{
+            "id": "default",
+            "name": "Default",
+            "is_default": True,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }]
+        self._data.setdefault("sessions", {})[user_id] = []
+        self._data.setdefault("metrics", {})[user_id] = {
+            "flashcards_reviewed": 0,
+            "flashcards_created": 0,
+            "quizzes_completed": 0
+        }
+        self._save()
+        return user_record
+
+    def create_password_reset_token(self, email: str, expires_in_minutes: int = 60) -> str:
+        email_clean = email.strip().lower()
+        token = uuid.uuid4().hex
+        expires_at = datetime.now(timezone.utc).timestamp() + (expires_in_minutes * 60)
+
+        if "reset_tokens" not in self._data:
+            self._data["reset_tokens"] = {}
+
+        self._data["reset_tokens"][token] = {
+            "email": email_clean,
+            "expires_at": expires_at,
+            "used": False,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        self._save()
+        return token
+
+    def verify_password_reset_token(self, email: str, token: str) -> Tuple[bool, str]:
+        email_clean = email.strip().lower()
+        record = self._data.get("reset_tokens", {}).get(token)
+        if not record:
+            return False, "Invalid or expired password reset link."
+        if record.get("used"):
+            return False, "This password reset link has already been used. Please request a new one."
+        if record.get("email") != email_clean:
+            return False, "Reset link does not match this email address."
+        if datetime.now(timezone.utc).timestamp() > record.get("expires_at", 0):
+            return False, "This password reset link has expired. Please request a new one."
+        return True, ""
+
+    def reset_password_with_token(self, email: str, token: str, new_password: str) -> Tuple[bool, str]:
+        valid, err = self.verify_password_reset_token(email, token)
+        if not valid:
+            return False, err
+
+        is_strong, pass_err = self.validate_password_strength(new_password)
+        if not is_strong:
+            return False, pass_err
+
+        email_clean = email.strip().lower()
+        user_record = self._data.get("users", {}).get(email_clean)
+        if not user_record:
+            return False, "User account not found."
+
+        hashed_pw, salt = self._hash_password(new_password)
+        user_record["password_hash"] = hashed_pw
+        user_record["salt"] = salt
+        user_record["auth_provider"] = "email"
+
+        # Mark token as used
+        self._data["reset_tokens"][token]["used"] = True
+        self._save()
+        return True, "Password reset successfully."
 
 
 # Global singleton instance

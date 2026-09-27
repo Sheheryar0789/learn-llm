@@ -2,7 +2,7 @@ import os
 import uuid
 import hashlib
 from typing import List, Optional, Dict, Any
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -12,12 +12,15 @@ from backend.orchestrator import Orchestrator
 from backend.ingestor import Ingestor
 from backend.shared_resource import embedding_model
 from backend.data_store import data_store
+from backend.supabase_client import supabase_manager
 from backend.db import (
     is_db_connected, auth_sign_in, auth_sign_up, auth_sign_out,
     auth_sign_in_google, auth_exchange_code, get_user_profile,
     upload_user_file, sync_document, purge_user_document,
     sync_summary, sync_flashcards, sync_chat_message,
-    fetch_user_documents, fetch_user_summaries, fetch_user_flashcards
+    fetch_user_documents, fetch_user_summaries, fetch_user_flashcards,
+    purge_user_summary, purge_user_flashcards, purge_user_chat_history,
+    auth_reset_password_for_email
 )
 from backend.llm_factory import get_llm
 from langchain_core.prompts import ChatPromptTemplate
@@ -63,12 +66,14 @@ class FlashcardRequest(BaseModel):
     source_name: Optional[str] = None
     source_names: Optional[List[str]] = None
     num_cards: Optional[int] = 10
+    session_id: Optional[str] = None
 
 class CustomFlashcardRequest(BaseModel):
     user_id: str
     source_name: str
     question: str
     answer: str
+    session_id: Optional[str] = None
 
 class QuizQuestion(BaseModel):
     question: str = Field(description="Multiple choice question text")
@@ -86,6 +91,7 @@ class QuizRequest(BaseModel):
     source_names: Optional[List[str]] = None
     num_questions: Optional[int] = 10
     difficulty: Optional[str] = "medium"      # "easy" | "medium" | "hard"
+    session_id: Optional[str] = None
 
 class AuthLoginRequest(BaseModel):
     email: str
@@ -95,6 +101,15 @@ class AuthSignUpRequest(BaseModel):
     email: str
     password: str
     full_name: Optional[str] = ""
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    token: str
+    new_password: str
+
 
 class KeyConceptsRequest(BaseModel):
     user_id: str
@@ -137,6 +152,14 @@ class ProfileUpdateRequest(BaseModel):
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None
 
+class ProfileSyncRequest(BaseModel):
+    id: Optional[str] = None
+    user_id: Optional[str] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    auth_provider: Optional[str] = None
+
 class MetricEventRequest(BaseModel):
     user_id: str
     event_type: str
@@ -165,6 +188,74 @@ def get_or_create_orchestrator(source_names: List[str], user_id: str) -> Orchest
         ACTIVE_ORCHESTRATORS[key] = Orchestrator(source_names=source_names, user_id=uid)
     return ACTIVE_ORCHESTRATORS[key]
 
+def cascade_delete_session_data(uid: str, session: Dict[str, Any], remaining_user_sessions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Purges all flashcards, quizzes, cached summaries, orphan vector chunks,
+    stored document files, and chat messages associated with a deleted session.
+    """
+    session_id = session.get("id")
+    thread_id = session.get("thread_id")
+    source_names = session.get("source_names", [])
+
+    # 1. Purge in-memory flashcards for this session
+    SESSION_FLASHCARDS.pop(f"{uid}:{session_id}", None)
+    SESSION_FLASHCARDS.pop(session_id, None)
+
+    # 2. Check which source documents are NOT used by any other session of this user
+    remaining_sources = set()
+    for s in remaining_user_sessions:
+        if s.get("id") != session_id:
+            for src in s.get("source_names", []):
+                remaining_sources.add(src)
+
+    orphaned_sources = [src for src in source_names if src not in remaining_sources]
+
+    for src in orphaned_sources:
+        SESSION_FLASHCARDS.pop(f"{uid}:{src}", None)
+        SESSION_SUMMARIES.pop(f"{uid}:{src}", None)
+        
+        key_prefix = f"{uid}:"
+        to_del = [k for k in list(ACTIVE_ORCHESTRATORS.keys()) if k.startswith(key_prefix) and src in k]
+        for k in to_del:
+            ACTIVE_ORCHESTRATORS.pop(k, None)
+
+        try:
+            Ingestor.delete_document_chunks(src, user_id=uid)
+        except Exception as e:
+            print(f"[CASCADE DELETE] Chroma chunks purge notice for {src}: {e}")
+
+        local_file = Path("./docs") / uid / src
+        if local_file.exists():
+            try:
+                local_file.unlink()
+            except Exception:
+                pass
+        legacy_file = Path("./docs") / src
+        if legacy_file.exists():
+            try:
+                legacy_file.unlink()
+            except Exception:
+                pass
+
+        try:
+            purge_user_document(uid, src)
+            purge_user_summary(uid, src)
+            purge_user_flashcards(uid, src)
+        except Exception as e:
+            print(f"[CASCADE DELETE] Supabase purge notice for {src}: {e}")
+
+    # 3. Purge Supabase chat history for this thread_id
+    if thread_id:
+        try:
+            purge_user_chat_history(uid, thread_id)
+        except Exception as e:
+            print(f"[CASCADE DELETE] Supabase chat purge notice for thread {thread_id}: {e}")
+
+    return {
+        "session_id": session_id,
+        "orphaned_sources_purged": orphaned_sources
+    }
+
 
 # ================= API ROUTES =================
 
@@ -188,11 +279,35 @@ def login(req: AuthLoginRequest):
     if not req.password:
         raise HTTPException(status_code=400, detail="Password is required.")
 
+    email_clean = req.email.strip().lower()
+
+    # If the user registered via Google, prompt them to use Google
+    if data_store.is_google_user(email_clean):
+        raise HTTPException(
+            status_code=400,
+            detail="This account was registered with Google. Please use 'Continue with Google' to sign in."
+        )
+
     res = auth_sign_in(req.email, req.password)
-    if not res.get("success"):
+    if res.get("success"):
+        user_data = res.get("user", {})
+        uid = user_data.get("id")
+        data_store.record_user(
+            email=email_clean,
+            user_id=uid,
+            full_name=user_data.get("full_name") or "",
+            password=req.password,
+            auth_provider="email"
+        )
+    else:
         # Fallback to local DataStore authentication
         res = data_store.authenticate_user(req.email, req.password)
         if not res.get("success"):
+            if res.get("is_google_user"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="This account was registered with Google. Please use 'Continue with Google' to sign in."
+                )
             raise HTTPException(status_code=401, detail=res.get("error", "Incorrect email or password."))
 
     user_data = res.get("user", {})
@@ -203,6 +318,7 @@ def login(req: AuthLoginRequest):
             full_name=user_data.get("full_name") or user_data.get("email", "").split("@")[0]
         )
     return res
+
 
 @app.post("/api/auth/signup")
 def signup(req: AuthSignUpRequest):
@@ -219,19 +335,22 @@ def signup(req: AuthSignUpRequest):
         raise HTTPException(status_code=400, detail=pass_err)
 
     res = auth_sign_up(req.email, req.password, req.full_name)
-    if not res.get("success"):
-        # Fallback to local DataStore registration
-        res = data_store.register_user(req.email, req.password, req.full_name)
-        if not res.get("success"):
-            raise HTTPException(status_code=400, detail=res.get("error", "Sign up failed."))
+    user_data = res.get("user", {}) if res.get("success") else {}
+    uid = user_data.get("id") or str(uuid.uuid4())
 
-    user_data = res.get("user", {})
-    uid = user_data.get("id")
-    if uid:
-        data_store.update_profile(
-            uid,
-            full_name=req.full_name or req.email.split("@")[0]
-        )
+    # Always ensure local DataStore has this user account registered
+    rec_res = data_store.record_user(
+        email=req.email,
+        user_id=uid,
+        full_name=req.full_name or "",
+        password=req.password,
+        auth_provider="email"
+    )
+    if not res.get("success") and not rec_res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error") or rec_res.get("error", "Sign up failed."))
+
+    if not user_data:
+        user_data = rec_res.get("user", {})
 
     # Always enforce explicit email confirmation / login requirement
     return {
@@ -265,13 +384,157 @@ def exchange_code(code: str = Query(...)):
 
     user_data = res.get("user", {})
     uid = user_data.get("id")
-    if uid:
+    email = user_data.get("email", "")
+    if uid and email:
+        data_store.register_or_update_google_user(
+            email=email,
+            user_id=uid,
+            full_name=user_data.get("full_name", ""),
+            avatar_url=user_data.get("avatar_url", "")
+        )
         data_store.update_profile(
             uid,
-            full_name=user_data.get("full_name") or user_data.get("email", "").split("@")[0],
+            full_name=user_data.get("full_name") or email.split("@")[0],
             avatar_url=user_data.get("avatar_url", "")
         )
     return res
+
+
+@app.get("/api/auth/check-user")
+def check_user_status(email: str = Query(...)):
+    """Checks whether an account exists for this email and whether it is Google OAuth."""
+    if not email or not data_store.validate_email_format(email):
+        return {"exists": False, "is_google_user": False}
+    email_clean = email.strip().lower()
+    user_record = data_store.get_user_by_email(email_clean)
+
+    # Check Supabase profiles table if not found locally
+    if not user_record and supabase_manager.is_configured():
+        try:
+            res = supabase_manager.client.table("profiles").select("*").eq("email", email_clean).execute()
+            if hasattr(res, "data") and res.data and len(res.data) > 0:
+                p = res.data[0]
+                user_record = data_store.record_user(
+                    email=email_clean,
+                    user_id=p.get("id"),
+                    full_name=p.get("full_name", ""),
+                    auth_provider="email"
+                ).get("user")
+        except Exception:
+            pass
+
+    if not user_record:
+        return {"exists": False, "is_google_user": False}
+    return {
+        "exists": True,
+        "is_google_user": data_store.is_google_user(email_clean),
+        "full_name": user_record.get("full_name", "")
+    }
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(req: ForgotPasswordRequest, request: Request = None):
+    """
+    Validates user email before generating or sending password reset recovery link.
+    Recognizes all accounts across local store and Supabase.
+    """
+    if not req.email or not data_store.validate_email_format(req.email):
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a valid email address (e.g. name@example.com)."
+        )
+
+    email_clean = req.email.strip().lower()
+
+    # Determine frontend URL for password reset link
+    frontend_base = "http://localhost:5173"
+    if request:
+        origin = request.headers.get("origin") or request.headers.get("referer")
+        if origin:
+            frontend_base = origin.rstrip("/")
+    if os.getenv("FRONTEND_URL"):
+        frontend_base = os.getenv("FRONTEND_URL").rstrip("/")
+
+    # 1. Check local DataStore
+    user_record = data_store.get_user_by_email(email_clean)
+
+    # 2. Check Supabase profiles table if not found locally
+    if not user_record and supabase_manager.is_configured():
+        try:
+            res = supabase_manager.client.table("profiles").select("*").eq("email", email_clean).execute()
+            if hasattr(res, "data") and res.data and len(res.data) > 0:
+                p = res.data[0]
+                user_record = data_store.record_user(
+                    email=email_clean,
+                    user_id=p.get("id"),
+                    full_name=p.get("full_name", ""),
+                    auth_provider="email"
+                ).get("user")
+        except Exception as e:
+            print(f"[API] Supabase profile check notice: {e}")
+
+    # 3. If account is still not found anywhere, reject with 404
+    if not user_record:
+        raise HTTPException(
+            status_code=404,
+            detail="No account found with this email address. Please verify your email or sign up."
+        )
+
+    # 4. Check if this is a Google OAuth user
+    if data_store.is_google_user(email_clean):
+        raise HTTPException(
+            status_code=400,
+            detail="This account was registered with Google. Please use 'Continue with Google' to sign in."
+        )
+
+    # 5. Create password reset token for the Sensei themed reset interface
+    token = data_store.create_password_reset_token(email_clean, expires_in_minutes=60)
+    reset_link = f"{frontend_base}/?reset_token={token}&email={email_clean}"
+
+    # Also trigger Supabase email reset if configured
+    if supabase_manager.is_configured():
+        try:
+            auth_reset_password_for_email(email_clean, redirect_to=frontend_base)
+        except Exception as e:
+            print(f"[API] Supabase password reset notice: {e}")
+
+    return {
+        "success": True,
+        "message": f"Password reset link generated for {email_clean}.",
+        "reset_token": token,
+        "reset_link": reset_link,
+        "email": email_clean
+    }
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(req: ResetPasswordRequest):
+    """
+    Validates reset token and password complexity, then securely resets user password.
+    """
+    if not req.email or not data_store.validate_email_format(req.email):
+        raise HTTPException(status_code=400, detail="Invalid email address format.")
+    if not req.token or not req.token.strip():
+        raise HTTPException(status_code=400, detail="Password reset token is required.")
+    if not req.new_password:
+        raise HTTPException(status_code=400, detail="New password is required.")
+
+    # Validate password complexity
+    is_strong, pass_err = data_store.validate_password_strength(req.new_password)
+    if not is_strong:
+        raise HTTPException(status_code=400, detail=pass_err)
+
+    email_clean = req.email.strip().lower()
+
+    success, err_msg = data_store.reset_password_with_token(email_clean, req.token.strip(), req.new_password)
+    if not success:
+        raise HTTPException(status_code=400, detail=err_msg)
+
+    return {
+        "success": True,
+        "message": "Your password has been successfully reset. You can now sign in with your new password."
+    }
+
 
 @app.get("/api/auth/profile/{user_id}")
 def user_profile(user_id: str):
@@ -298,6 +561,28 @@ def get_profile_endpoint(user_id: str):
 def update_profile_endpoint(user_id: str, req: ProfileUpdateRequest):
     uid = validate_user_id(user_id)
     return data_store.update_profile(uid, full_name=req.full_name, avatar_url=req.avatar_url)
+
+@app.post("/api/profile")
+@app.post("/api/auth/sync-user")
+def sync_profile_endpoint(req: ProfileSyncRequest):
+    """
+    Synchronizes user profile and account details from frontend session or OAuth.
+    Guarantees user accounts and emails are permanently recognized in local storage.
+    """
+    uid = req.id or req.user_id
+    if not uid or uid == "guest":
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    data_store.update_profile(uid, full_name=req.full_name or "", avatar_url=req.avatar_url or "")
+    if req.email and data_store.validate_email_format(req.email):
+        data_store.record_user(
+            email=req.email,
+            user_id=uid,
+            full_name=req.full_name or "",
+            avatar_url=req.avatar_url or "",
+            auth_provider=req.auth_provider or "email"
+        )
+    return {"success": True, "profile": data_store.get_profile(uid)}
 
 
 # ----- FOLDERS MANAGEMENT ENDPOINTS -----
@@ -338,13 +623,25 @@ def rename_folder_endpoint(folder_id: str, req: FolderUpdateRequest):
 @app.delete("/api/folders/{folder_id}")
 def delete_folder_endpoint(folder_id: str, user_id: str = Query(...)):
     """
-    Deletes a folder and CASCADE-deletes all sessions contained inside it.
+    Deletes a folder and CASCADE-deletes all sessions contained inside it,
+    along with their flashcards, quizzes, summaries, Chroma chunks, and history.
     """
     uid = validate_user_id(user_id)
     try:
+        all_sessions = data_store.get_sessions(uid)
+        sessions_in_folder = [s for s in all_sessions if s.get("folder_id") == folder_id]
+
         res = data_store.delete_folder(uid, folder_id)
         if not res.get("success"):
             raise HTTPException(status_code=404, detail=res.get("error", "Folder not found"))
+
+        remaining_sessions = data_store.get_sessions(uid)
+        cleaned_sessions = []
+        for s in sessions_in_folder:
+            c = cascade_delete_session_data(uid, s, remaining_sessions)
+            cleaned_sessions.append(c)
+
+        res["cleaned_sessions"] = cleaned_sessions
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -379,6 +676,27 @@ def get_session_endpoint(session_id: str, user_id: str = Query(...)):
         raise HTTPException(status_code=404, detail="Session not found")
     return {"session": session}
 
+@app.get("/api/sessions/{session_id}/flashcards")
+def get_session_flashcards_endpoint(session_id: str, user_id: str = Query(...)):
+    uid = validate_user_id(user_id)
+    cards = data_store.get_session_flashcards(uid, session_id)
+    if not cards:
+        # Fallback to session sources
+        session = data_store.get_session(uid, session_id)
+        if session and session.get("source_names"):
+            for src in session["source_names"]:
+                c = SESSION_FLASHCARDS.get(f"{uid}:{src}") or fetch_user_flashcards(uid, src)
+                if c:
+                    cards = c
+                    break
+    return {"session_id": session_id, "cards": cards or []}
+
+@app.get("/api/sessions/{session_id}/quiz")
+def get_session_quiz_endpoint(session_id: str, user_id: str = Query(...)):
+    uid = validate_user_id(user_id)
+    quiz = data_store.get_session_quiz(uid, session_id)
+    return {"session_id": session_id, "quiz": quiz}
+
 @app.put("/api/sessions/{session_id}")
 def update_session_endpoint(session_id: str, req: SessionUpdateRequest):
     """Renames or moves a session to another folder."""
@@ -395,11 +713,29 @@ def update_session_endpoint(session_id: str, req: SessionUpdateRequest):
 
 @app.delete("/api/sessions/{session_id}")
 def delete_session_endpoint(session_id: str, user_id: str = Query(...)):
+    """
+    Deletes a session and cascade-deletes its flashcards, quiz, summaries,
+    orphan vector chunks, stored document files, and chat messages.
+    """
     uid = validate_user_id(user_id)
-    success = data_store.delete_session(uid, session_id)
-    if not success:
+    session = data_store.get_session(uid, session_id)
+    if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    return {"success": True, "message": "Session deleted successfully"}
+
+    deleted = data_store.delete_session(uid, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    remaining_sessions = data_store.get_sessions(uid)
+    cleanup_info = cascade_delete_session_data(uid, session, remaining_sessions)
+
+    return {
+        "success": True,
+        "message": "Session and all associated flashcards, quiz, and session data deleted successfully.",
+        "deleted_id": session_id,
+        "cleanup": cleanup_info
+    }
+
 
 
 # ----- METRICS ENDPOINTS -----
@@ -757,6 +1093,10 @@ def generate_flashcards(req: FlashcardRequest):
             seen_q.add(c.get("question"))
     SESSION_FLASHCARDS[fc_key] = merged
 
+    if req.session_id:
+        SESSION_FLASHCARDS[f"{uid}:{req.session_id}"] = merged
+        data_store.save_session_flashcards(uid, req.session_id, merged)
+
     sync_flashcards(uid, primary_source, cards_list, is_ai_generated=True)
     data_store.increment_metric(uid, "flashcards_created", len(cards_list))
 
@@ -771,6 +1111,10 @@ def add_custom_flashcard(req: CustomFlashcardRequest):
     if fc_key not in SESSION_FLASHCARDS:
         SESSION_FLASHCARDS[fc_key] = []
     SESSION_FLASHCARDS[fc_key].append(card)
+
+    if req.session_id:
+        SESSION_FLASHCARDS[f"{uid}:{req.session_id}"] = SESSION_FLASHCARDS[fc_key]
+        data_store.save_session_flashcards(uid, req.session_id, SESSION_FLASHCARDS[fc_key])
 
     sync_flashcards(uid, req.source_name, [card], is_ai_generated=False)
     data_store.increment_metric(uid, "flashcards_created", 1)
@@ -857,10 +1201,15 @@ def generate_quiz(req: QuizRequest):
     })
 
     title = getattr(quiz_res, "title", f"{difficulty} Quiz ({num_q} Questions)")
-    return {
+    quiz_payload = {
         "title": title,
         "questions": [q.model_dump() for q in getattr(quiz_res, "questions", [])]
     }
+
+    if req.session_id:
+        data_store.save_session_quiz(uid, req.session_id, quiz_payload)
+
+    return quiz_payload
 
 
 # ----- KEY CONCEPTS ENDPOINT -----

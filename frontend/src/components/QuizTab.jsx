@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { HelpCircle, Sparkles, Check, X, RotateCcw, ArrowRight, Loader2 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { truncateMiddle } from '../utils/formatters';
+import { truncateMiddle, cleanLatexAndArrows } from '../utils/formatters';
 
 export default function QuizTab({
   session,
   user,
   settings = {},
-  API_BASE = 'http://localhost:8000',
+  API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000',
   onQuizCompleted
 }) {
   const sessionDocs = session?.source_names || [];
@@ -277,7 +277,7 @@ export default function QuizTab({
                     </div>
 
                     <h3 className="text-sm md:text-base font-medium text-[#1a1a1a] dark:text-[#f5f5f5] leading-relaxed">
-                      {q.question}
+                      {cleanLatexAndArrows(q.question)}
                     </h3>
 
                     {/* Options Grid */}
@@ -312,7 +312,7 @@ export default function QuizTab({
                               <span className="size-6 rounded-md bg-black/5 dark:bg-white/10 flex items-center justify-center shrink-0 font-semibold text-xs">
                                 {optionLetter}
                               </span>
-                              <span className="leading-relaxed flex-1 break-words">{opt}</span>
+                              <span className="leading-relaxed flex-1 break-words">{cleanLatexAndArrows(opt)}</span>
                             </div>
 
                             {submitted && (
@@ -331,7 +331,7 @@ export default function QuizTab({
                     {submitted && q.explanation && (
                       <div className="mt-1 p-3 rounded-lg bg-[#f5f5f3] dark:bg-[#121212] border border-[#e4e3df] dark:border-[#2e2e2e] text-xs leading-relaxed text-[#5f5f5b] dark:text-[#a3a3a3]">
                         <strong className="text-[#1a1a1a] dark:text-[#f5f5f5] font-semibold block mb-0.5">Explanation:</strong>
-                        {q.explanation}
+                        {cleanLatexAndArrows(q.explanation)}
                       </div>
                     )}
                   </div>

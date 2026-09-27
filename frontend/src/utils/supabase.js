@@ -91,3 +91,15 @@ export async function getSession() {
   if (error) return null;
   return data.session;
 }
+
+/**
+ * Triggers password reset email via Supabase Auth.
+ */
+export async function resetPasswordForEmail(email) {
+  const redirectTo = window.location.origin;
+  const { data, error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+    redirectTo
+  });
+  if (error) throw error;
+  return data;
+}

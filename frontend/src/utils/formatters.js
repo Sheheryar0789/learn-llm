@@ -46,3 +46,94 @@ export function formatDate(isoString) {
     return '';
   }
 }
+
+/**
+ * Cleans raw LaTeX math notation, arrow strings, and mathematical relations
+ * into beautiful typographic symbols. Specifically transforms `($\leftarrow$)`
+ * or `$\leftarrow$` into `←`, `\rightarrow` into `→`, and handles Greek/math symbols.
+ * 
+ * Example:
+ * cleanLatexAndArrows("Step 1 ($\leftarrow$) previous condition")
+ * -> "Step 1 (←) previous condition"
+ */
+export function cleanLatexAndArrows(text) {
+  if (!text || typeof text !== 'string') return '';
+
+  let res = text;
+
+  // 1. Direct parenthesized arrows like `($\leftarrow$)`, `($\rightarrow$)`, `(\leftarrow)`
+  res = res.replace(/\(\s*\$?\\Leftrightarrow\$?\s*\)/g, '(⇔)');
+  res = res.replace(/\(\s*\$?\\Leftarrow\$?\s*\)/g, '(⇐)');
+  res = res.replace(/\(\s*\$?\\Rightarrow\$?\s*\)/g, '(⇒)');
+  res = res.replace(/\(\s*\$?\\leftrightarrow\$?\s*\)/g, '(↔)');
+  res = res.replace(/\(\s*\$?\\leftarrow\$?\s*\)/g, '(←)');
+  res = res.replace(/\(\s*\$?\\rightarrow\$?\s*\)/g, '(→)');
+  res = res.replace(/\(\s*\$?\\uparrow\$?\s*\)/g, '(↑)');
+  res = res.replace(/\(\s*\$?\\downarrow\$?\s*\)/g, '(↓)');
+
+  // 2. Bracketed or dollar-enclosed arrows like `$\leftarrow$`, `$\to$`, `$\rightarrow$`
+  res = res.replace(/\$\s*\\Leftrightarrow\s*\$/g, '⇔');
+  res = res.replace(/\$\s*\\Leftarrow\s*\$/g, '⇐');
+  res = res.replace(/\$\s*\\Rightarrow\s*\$/g, '⇒');
+  res = res.replace(/\$\s*\\leftrightarrow\s*\$/g, '↔');
+  res = res.replace(/\$\s*\\leftarrow\s*\$/g, '←');
+  res = res.replace(/\$\s*\\rightarrow\s*\$/g, '→');
+  res = res.replace(/\$\s*\\to\s*\$/g, '→');
+  res = res.replace(/\$\s*\\gets\s*\$/g, '←');
+  res = res.replace(/\$\s*\\uparrow\s*\$/g, '↑');
+  res = res.replace(/\$\s*\\downarrow\s*\$/g, '↓');
+
+  // 3. Raw slash arrow commands: `\leftarrow`, `\rightarrow`, `\leftrightarrow`
+  res = res.replace(/\\Leftrightarrow\b/g, '⇔');
+  res = res.replace(/\\Leftarrow\b/g, '⇐');
+  res = res.replace(/\\Rightarrow\b/g, '⇒');
+  res = res.replace(/\\leftrightarrow\b/g, '↔');
+  res = res.replace(/\\leftarrow\b/g, '←');
+  res = res.replace(/\\rightarrow\b/g, '→');
+  res = res.replace(/\\to\b/g, '→');
+  res = res.replace(/\\gets\b/g, '←');
+  res = res.replace(/\\uparrow\b/g, '↑');
+  res = res.replace(/\\downarrow\b/g, '↓');
+
+  // 4. Common mathematical relations & operators
+  res = res.replace(/\$\s*\\leq?\s*\$|\\leq?\b/g, '≤');
+  res = res.replace(/\$\s*\\geq?\s*\$|\\geq?\b/g, '≥');
+  res = res.replace(/\$\s*\\neq?\s*\$|\\neq?\b/g, '≠');
+  res = res.replace(/\$\s*\\approx\s*\$|\\approx\b/g, '≈');
+  res = res.replace(/\$\s*\\times\s*\$|\\times\b/g, '×');
+  res = res.replace(/\$\s*\\pm\s*\$|\\pm\b/g, '±');
+  res = res.replace(/\$\s*\\div\s*\$|\\div\b/g, '÷');
+  res = res.replace(/\$\s*\\infty\s*\$|\\infty\b/g, '∞');
+  res = res.replace(/\$\s*\\cdot\s*\$|\\cdot\b/g, '·');
+
+  // 5. Greek letters frequently found in academic notes
+  const greekMap = {
+    '\\alpha': 'α',
+    '\\beta': 'β',
+    '\\gamma': 'γ',
+    '\\delta': 'δ',
+    '\\Delta': 'Δ',
+    '\\epsilon': 'ε',
+    '\\theta': 'θ',
+    '\\lambda': 'λ',
+    '\\mu': 'μ',
+    '\\pi': 'π',
+    '\\sigma': 'σ',
+    '\\Sigma': 'Σ',
+    '\\omega': 'ω',
+    '\\Omega': 'Ω'
+  };
+
+  for (const [slashCmd, symbol] of Object.entries(greekMap)) {
+    const dollarRegex = new RegExp(`\\$\\s*\\${slashCmd}\\s*\\$`, 'gi');
+    res = res.replace(dollarRegex, symbol);
+    const bareRegex = new RegExp(`\\${slashCmd}\\b`, 'gi');
+    res = res.replace(bareRegex, symbol);
+  }
+
+  // 6. Clean any remaining lone dollar wrappers around single characters like `$x$`
+  res = res.replace(/\$\s*([a-zA-Z0-9α-ωΑ-Ω←→↔⇐⇒↑↓≤≥≠≈±×÷·])\s*\$/g, '$1');
+
+  return res;
+}
+

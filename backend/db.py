@@ -86,3 +86,24 @@ def fetch_user_documents(user_id: str) -> List[Dict[str, Any]]:
     if supabase_manager and user_id:
         return supabase_manager.get_user_documents(user_id)
     return []
+
+def purge_user_summary(user_id: str, source_name: str) -> bool:
+    if supabase_manager and user_id:
+        return supabase_manager.delete_user_summary(user_id, source_name)
+    return False
+
+def purge_user_flashcards(user_id: str, source_name: str = None) -> bool:
+    if supabase_manager and user_id:
+        return supabase_manager.delete_user_flashcards(user_id, source_name)
+    return False
+
+def purge_user_chat_history(user_id: str, thread_id: str) -> bool:
+    if supabase_manager and user_id:
+        return supabase_manager.delete_user_chat_history(user_id, thread_id)
+    return False
+
+def auth_reset_password_for_email(email: str, redirect_to: str = "http://localhost:5173") -> Dict[str, Any]:
+    if supabase_manager:
+        return supabase_manager.reset_password_for_email(email, redirect_to)
+    return {"success": False, "error": "Database unavailable"}
+

@@ -6,7 +6,7 @@ export default function AuthModal({
   isOpen,
   onClose,
   onSuccess,
-  API_BASE = 'http://localhost:8000'
+  API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
 }) {
   const [mode, setMode] = useState('login'); // 'login' | 'signup'
   const [email, setEmail] = useState('');
@@ -194,13 +194,24 @@ export default function AuthModal({
 
         {/* Error / Notification Alert */}
         {error && (
-          <div className={`mt-4 p-2.5 rounded-lg border text-xs flex items-center gap-2 ${
+          <div className={`mt-4 p-2.5 rounded-lg border text-xs flex flex-col gap-2 ${
             error.includes('successfully') 
               ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300' 
               : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400'
           }`}>
-            <AlertCircle className="size-3.5 shrink-0" />
-            <span>{error}</span>
+            <div className="flex items-center gap-2">
+              <AlertCircle className="size-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {error.includes('Google') && (
+              <button
+                type="button"
+                onClick={handleGoogleAuth}
+                className="mt-1 h-7 px-2.5 bg-[#4285F4] hover:bg-[#3367D6] text-white font-medium rounded text-[11px] flex items-center justify-center gap-1.5 self-start cursor-pointer shadow-xs transition-colors"
+              >
+                <span>Continue with Google</span>
+              </button>
+            )}
           </div>
         )}
 

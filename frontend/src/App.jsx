@@ -18,7 +18,7 @@ import {
   getSession 
 } from './utils/supabase';
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
 const DEFAULT_SETTINGS = {
   theme: 'light',
@@ -74,6 +74,17 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [resetState, setResetState] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('reset_token');
+      const email = params.get('email');
+      if (token) {
+        return { mode: 'reset-password', token, email: email || '' };
+      }
+    } catch (e) {}
+    return { mode: 'login', token: '', email: '' };
+  });
 
   // Apply theme and font size to document root
   useEffect(() => {
@@ -299,34 +310,41 @@ export default function App() {
   // AuthView Sign In / Sign Up / Google Handlers
   const handleAuthLogin = async (email, password) => {
     try {
-      let authUser = null;
-      let errorMsg = '';
+      // 1. Authenticate with backend (enforces Google OAuth checks & password verification)
+      const res = await fetch(`${API_BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const detail = data.detail || 'Invalid email or password.';
+        const isGoogle = detail.includes('Google') || data.is_google_user;
+        return { success: false, error: detail, is_google_user: isGoogle };
+      }
+
+      let authUser = data.user;
+
+      // 2. Also authenticate with Supabase client if available
       try {
         const { user: suUser } = await signInWithEmail(email, password);
         if (suUser) {
           authUser = {
             id: suUser.id,
             email: suUser.email,
-            full_name: suUser.user_metadata?.full_name || suUser.email?.split('@')[0] || 'Student',
-            avatar_url: suUser.user_metadata?.avatar_url || ''
+            full_name: suUser.user_metadata?.full_name || suUser.email?.split('@')[0] || authUser?.full_name || 'Student',
+            avatar_url: suUser.user_metadata?.avatar_url || authUser?.avatar_url || ''
           };
+          try {
+            await supabase.from('profiles').upsert({
+              id: suUser.id,
+              email: suUser.email,
+              full_name: authUser.full_name
+            });
+          } catch (pErr) {}
         }
       } catch (suErr) {
-        errorMsg = suErr.message;
-      }
-
-      if (!authUser) {
-        const res = await fetch(`${API_BASE}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password })
-        });
-        const data = await res.json();
-        if (res.ok && data.user) {
-          authUser = data.user;
-        } else {
-          return { success: false, error: data.detail || errorMsg || 'Invalid email or password.' };
-        }
+        // Fall back to backend authenticated user
       }
 
       if (authUser) {
@@ -349,6 +367,25 @@ export default function App() {
       let authUser = null;
       let requiresConfirmation = false;
       let errorMsg = '';
+
+      // 1. Always register with backend DataStore so the account is immediately recognized
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, full_name: fullName })
+        });
+        const data = await res.json();
+        if (res.ok && data.user) {
+          authUser = data.user;
+        } else if (!res.ok) {
+          errorMsg = data.detail || 'Sign up failed.';
+        }
+      } catch (backendErr) {
+        console.warn("Backend signup sync error:", backendErr);
+      }
+
+      // 2. Also register with Supabase client
       try {
         const { user: suUser, session } = await signUpWithEmail(email, password, fullName);
         if (suUser) {
@@ -361,27 +398,23 @@ export default function App() {
           if (!session) {
             requiresConfirmation = true;
           }
+          try {
+            await supabase.from('profiles').upsert({
+              id: suUser.id,
+              email: suUser.email,
+              full_name: authUser.full_name
+            });
+          } catch (pErr) {}
         }
       } catch (suErr) {
-        errorMsg = suErr.message;
+        if (!authUser) errorMsg = suErr.message;
       }
 
-      if (!authUser && !requiresConfirmation) {
-        const res = await fetch(`${API_BASE}/api/auth/signup`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, full_name: fullName })
-        });
-        const data = await res.json();
-        if (res.ok && data.user) {
-          authUser = data.user;
-        } else {
-          return { success: false, error: data.detail || errorMsg || 'Sign up failed.' };
-        }
+      if (authUser) {
+        await syncProfileToBackend(authUser);
+        return { success: true, requires_confirmation: true };
       }
-
-      // Always enforce explicit confirmation/sign-in view after account registration
-      return { success: true, requires_confirmation: true };
+      return { success: false, error: errorMsg || 'Sign up failed.' };
     } catch (err) {
       return { success: false, error: err.message || 'Sign up failed.' };
     }
@@ -642,6 +675,10 @@ export default function App() {
           onLogin={handleAuthLogin}
           onSignUp={handleAuthSignUp}
           onGoogleAuth={handleGoogleAuth}
+          API_BASE={API_BASE}
+          initialMode={resetState.mode}
+          initialResetToken={resetState.token}
+          initialEmail={resetState.email}
         />
         {toast && (
           <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 bg-[#1a1a1a] dark:bg-[#222222] text-white px-4 py-3 rounded-xl shadow-2xl border border-white/10 dark:border-white/20 animate-fade-in text-xs font-medium font-sans-ui">
