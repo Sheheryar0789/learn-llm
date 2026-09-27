@@ -26,7 +26,7 @@ def auth_sign_out() -> Dict[str, Any]:
         return supabase_manager.sign_out()
     return {"success": True}
 
-def auth_sign_in_google(redirect_to: str = "http://localhost:8501") -> Dict[str, Any]:
+def auth_sign_in_google(redirect_to: str = "http://localhost:5173") -> Dict[str, Any]:
     if supabase_manager:
         return supabase_manager.sign_in_with_google(redirect_to)
     return {"success": False, "error": "Database unavailable"}

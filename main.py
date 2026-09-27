@@ -46,21 +46,22 @@ if st.session_state.user is None and "user_id" in st.query_params:
                 "full_name": profile.get("full_name", profile.get("email", "").split("@")[0])
             }
 
-def get_existing_sources(user_id: str = "guest", persist_directory="./chroma_db"):
+def get_existing_sources(user_id: str, persist_directory="./chroma_db"):
     """Fetches uploaded sources scoped strictly to the current user."""
+    if not user_id or user_id == "guest":
+        return []
     sources = set()
     
-    # Fetch from Supabase if logged in
-    if user_id != "guest":
-        docs = fetch_user_documents(user_id)
-        for d in docs:
-            if "source_name" in d:
-                sources.add(d["source_name"])
+    # Fetch from Supabase
+    docs = fetch_user_documents(user_id)
+    for d in docs:
+        if "source_name" in d:
+            sources.add(d["source_name"])
 
     # Fetch from Chroma vector store
     try:
         store = Chroma(persist_directory=persist_directory, embedding_function=embedding_model)
-        filter_where = {"user_id": user_id} if user_id != "guest" else {"user_id": "guest"}
+        filter_where = {"user_id": user_id}
         all_metadata = store.get(where=filter_where).get("metadatas", [])
         for m in all_metadata:
             if "source_file" in m:
@@ -78,7 +79,7 @@ with st.sidebar:
     if db_status:
         st.caption("🟢 Supabase Connected")
     else:
-        st.caption("🟡 Guest Mode (Supabase not configured in `.env`)")
+        st.caption("🔴 Authentication Required (Configure Supabase in `.env`)")
 
     st.caption("🤖 Model: **Gemini 2.5 Flash** (Primary) ➔ **Qwen 3.8-27B** (Auto Fallback)")
     st.divider()
@@ -138,7 +139,11 @@ with st.sidebar:
 
 st.title("🎓 Learning Tutor — Study Assistant")
 
-current_user_id = st.session_state.user["id"] if st.session_state.user else "guest"
+if not st.session_state.user:
+    st.info("🔒 Please sign in or create an account in the sidebar to access your documents and start a study session.")
+    st.stop()
+
+current_user_id = st.session_state.user["id"]
 
 # ================= DOCUMENT SELECTION / UPLOAD =================
 if "orch" not in st.session_state:

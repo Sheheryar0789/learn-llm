@@ -1,333 +1,559 @@
 import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
-import HomeView from './components/HomeView';
+import DashboardView from './components/DashboardView';
 import SessionsView from './components/SessionsView';
 import SettingsView from './components/SettingsView';
 import UnifiedWorkspace from './components/UnifiedWorkspace';
-import FlashcardsTab from './components/FlashcardsTab';
-import QuizTab from './components/QuizTab';
 import NewSessionModal from './components/NewSessionModal';
+import AuthModal from './components/AuthModal';
 import AuthView from './components/AuthView';
 import NotFoundView from './components/NotFoundView';
-import { CheckCircle2, AlertCircle, X, PanelLeftOpen } from 'lucide-react';
+import { CheckCircle2, AlertCircle, X, ChevronRight } from 'lucide-react';
+import { 
+  supabase, 
+  signInWithGoogle, 
+  signInWithEmail, 
+  signUpWithEmail, 
+  signOutUser, 
+  getSession 
+} from './utils/supabase';
 
 const API_BASE = 'http://localhost:8000';
 
+const DEFAULT_SETTINGS = {
+  theme: 'light',
+  aiPersonality: 'direct',       // 'direct' | 'teacher' | 'socratic'
+  searchScope: 'strict',         // 'strict' | 'hybrid'
+  summaryStyle: 'detailed',      // 'detailed' | 'concise'
+  quizCount: 10,                 // 10 | 15 | 20
+  quizDifficulty: 'Medium',      // 'Easy' | 'Medium' | 'Hard'
+  flashcardCount: 10,            // 10 | 15 | 20
+  fontSize: 'medium'             // 'small' | 'medium' | 'large'
+};
+
 export default function App() {
-  // Default user is strictly Guest User with no email
-  const [user, setUser] = useState({ 
-    id: 'guest', 
-    full_name: 'Guest User', 
-    email: '' 
+  // User profile: Strictly authenticated users only. Null means unauthenticated (shows AuthView)
+  const [user, setUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sensei_profile');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.id && parsed.id !== 'guest') return parsed;
+      }
+    } catch (e) {}
+    return null;
   });
-  
-  const [isDbConnected, setIsDbConnected] = useState(false);
-  const [documents, setDocuments] = useState([]);
 
+  // Settings
+  const [settings, setSettings] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sensei_preferences');
+      if (saved) return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+    } catch (e) {}
+    return DEFAULT_SETTINGS;
+  });
+
+  // Navigation: 'dashboard' | 'sessions' | 'settings' | 'workspace'
+  const [activeTab, setActiveTab] = useState('dashboard');
   const [activeSession, setActiveSession] = useState(null);
-  const [activeTab, setActiveTab] = useState('home'); // 'home' | 'settings' | 'summary' | 'ask' | 'flashcards' | 'quiz' | '404' | 'auth'
 
+  // Data collections (Strictly user-isolated)
+  const [folders, setFolders] = useState([]);
+  const [sessions, setSessions] = useState([]);
+  const [metrics, setMetrics] = useState({
+    total_sessions: 0,
+    total_folders: 0,
+    flashcards_reviewed: 0,
+    quizzes_completed: 0
+  });
+
+  // Modals & UI states
   const [isNewSessionOpen, setIsNewSessionOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isChatSending, setIsChatSending] = useState(false);
-  const [toast, setToast] = useState(null); // { message: string, type: 'success' | 'error' | 'info' }
+  const [toast, setToast] = useState(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
-  // Custom Renamed Session Titles (persisted)
-  const [customTitles, setCustomTitles] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('sensei_doc_titles') || '{}');
-    } catch (e) {
-      return {};
-    }
-  });
-
-  // Cached Summaries to Prevent Redundant LLM Token Generation
-  const [cachedSummaries, setCachedSummaries] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('sensei_cached_summaries') || '{}');
-    } catch (e) {
-      return {};
-    }
-  });
-
-  const saveCachedSummary = (sourceName, summary) => {
-    if (!sourceName || !summary) return;
-    setCachedSummaries(prev => {
-      const updated = { ...prev, [sourceName]: summary };
-      try {
-        localStorage.setItem('sensei_cached_summaries', JSON.stringify(updated));
-      } catch (e) {}
-      return updated;
-    });
-  };
-
-  // Auto-dismiss toast notification after 4 seconds
+  // Apply theme and font size to document root
   useEffect(() => {
-    if (toast) {
-      const timer = setTimeout(() => setToast(null), 4000);
-      return () => clearTimeout(timer);
+    const root = document.documentElement;
+    
+    // Theme
+    let isDark = false;
+    if (settings.theme === 'dark') {
+      isDark = true;
+    } else if (settings.theme === 'light') {
+      isDark = false;
+    } else {
+      isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     }
-  }, [toast]);
 
-  // Helper to check backend health
-  const checkHealth = async () => {
+    if (isDark) {
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'dark');
+    } else {
+      root.classList.remove('dark');
+      root.setAttribute('data-theme', 'light');
+    }
+
+    // Font size
+    root.setAttribute('data-font-size', settings.fontSize || 'medium');
+
+    // Save preferences
     try {
-      const res = await fetch(`${API_BASE}/api/health`);
-      if (res.ok) setIsDbConnected(true);
+      localStorage.setItem('sensei_preferences', JSON.stringify(settings));
+    } catch (e) {}
+  }, [settings]);
+
+  // Sync user profile to backend to trigger storage & store data migration from guest
+  const syncProfileToBackend = async (profile) => {
+    if (!profile || !profile.id || profile.id === 'guest') return;
+    try {
+      await fetch(`${API_BASE}/api/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile)
+      });
     } catch (e) {
-      setIsDbConnected(false);
+      console.warn("Backend profile sync notice:", e);
     }
   };
 
-  const fetchDocuments = async (targetUserId) => {
-    const currentUserId = targetUserId !== undefined 
-      ? targetUserId 
-      : (user && user.id !== 'guest' ? user.id : 'guest');
-      
+  // Fetch initial data from backend for authenticated user
+  const fetchAllData = async (userId = user?.id) => {
+    if (!userId || userId === 'guest') {
+      setFolders([]);
+      setSessions([]);
+      setMetrics({
+        total_sessions: 0,
+        total_folders: 0,
+        flashcards_reviewed: 0,
+        quizzes_completed: 0
+      });
+      return;
+    }
     try {
-      const res = await fetch(`${API_BASE}/api/documents?user_id=${currentUserId}`);
-      const data = await res.json();
-      if (data.documents) {
-        setDocuments(data.documents);
-      } else {
-        setDocuments([]);
+      // Folders
+      const foldersRes = await fetch(`${API_BASE}/api/folders?user_id=${userId}`);
+      if (foldersRes.ok) {
+        const data = await foldersRes.json();
+        if (data.folders) setFolders(data.folders);
+      }
+
+      // Sessions
+      const sessionsRes = await fetch(`${API_BASE}/api/sessions?user_id=${userId}`);
+      if (sessionsRes.ok) {
+        const data = await sessionsRes.json();
+        if (data.sessions) {
+          const mapped = data.sessions.map((s) => ({
+            ...s,
+            chatHistory: s.chatHistory || s.chat_history || []
+          }));
+          setSessions(mapped);
+        }
+      }
+
+      // Metrics
+      const metricsRes = await fetch(`${API_BASE}/api/metrics?user_id=${userId}`);
+      if (metricsRes.ok) {
+        const data = await metricsRes.json();
+        setMetrics(data);
       }
     } catch (e) {
-      console.error("Error fetching documents:", e);
-      setDocuments([]);
+      console.warn("Notice loading data from backend:", e);
     }
   };
 
-  // Check backend health and handle session/OAuth restore on mount
   useEffect(() => {
-    checkHealth();
+    if (user?.id && user.id !== 'guest') {
+      fetchAllData(user.id);
+    }
+  }, [user?.id]);
 
-    const initAuthAndDocs = async () => {
-      // 1. Check if returning from Supabase OAuth redirect (URL hash or code)
-      const hash = window.location.hash;
-      const search = window.location.search;
-
-      if (hash && hash.includes('access_token=')) {
-        try {
-          const params = new URLSearchParams(hash.replace('#', '?'));
-          const accessToken = params.get('access_token');
-          if (accessToken) {
-            const base64Url = accessToken.split('.')[1];
-            const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-            const jsonPayload = decodeURIComponent(atob(base64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
-            const payload = JSON.parse(jsonPayload);
-
-            const email = payload.email || '';
-            const metadata = payload.user_metadata || {};
-            const fullName = metadata.full_name || metadata.name || formatUserName(email);
-
-            const googleUser = {
-              id: payload.sub || 'user-google-' + Date.now(),
-              email: email,
-              full_name: fullName
-            };
-
-            setDocuments([]);
-            saveUserSession(googleUser);
-            window.history.replaceState(null, '', window.location.pathname);
-            fetchDocuments(googleUser.id);
-            setActiveTab('home');
-            return;
-          }
-        } catch (e) {
-          console.error("OAuth token parsing error:", e);
-        }
-      } else if (search && search.includes('code=')) {
-        try {
-          const urlParams = new URLSearchParams(search);
-          const code = urlParams.get('code');
-          if (code) {
-            const res = await fetch(`${API_BASE}/api/auth/exchange-code?code=${encodeURIComponent(code)}`, { method: 'POST' });
-            const data = await res.json();
-            if (res.ok && data.user) {
-              const googleUser = {
-                id: data.user.id,
-                email: data.user.email,
-                full_name: data.user.full_name || formatUserName(data.user.email)
-              };
-              setDocuments([]);
-              saveUserSession(googleUser);
-              window.history.replaceState(null, '', window.location.pathname);
-              fetchDocuments(googleUser.id);
-              setActiveTab('home');
-              return;
+  // Supabase OAuth redirect & session detection
+  useEffect(() => {
+    const handleAuthRedirect = async () => {
+      try {
+        // 1. Check if OAuth redirect returned a code
+        const params = new URLSearchParams(window.location.search);
+        const code = params.get('code');
+        if (code) {
+          try {
+            await supabase.auth.exchangeCodeForSession(code);
+          } catch (e) {
+            // Fallback to backend exchange endpoint
+            try {
+              const res = await fetch(`${API_BASE}/api/auth/exchange-code`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code })
+              });
+              const data = await res.json();
+              if (res.ok && data.user) {
+                setUser(data.user);
+                localStorage.setItem('sensei_profile', JSON.stringify(data.user));
+                await syncProfileToBackend(data.user);
+                fetchAllData(data.user.id);
+              }
+            } catch (backendErr) {
+              console.warn("OAuth backend exchange error:", backendErr);
             }
           }
-        } catch (e) {
-          console.error("Exchange code error:", e);
+          // Clean the query string from URL
+          window.history.replaceState({}, document.title, window.location.pathname);
         }
-      }
 
-      // 2. Default session restore from localStorage
-      try {
-        const savedUser = localStorage.getItem('sensei_user');
-        if (savedUser) {
-          const parsed = JSON.parse(savedUser);
-          setUser(parsed);
-          fetchDocuments(parsed.id);
-        } else {
-          fetchDocuments('guest');
+        // 2. Hydrate session from Supabase client
+        const session = await getSession();
+        if (session?.user) {
+          const authUser = {
+            id: session.user.id,
+            email: session.user.email,
+            full_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Student',
+            avatar_url: session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || ''
+          };
+          setUser(authUser);
+          localStorage.setItem('sensei_profile', JSON.stringify(authUser));
+          await syncProfileToBackend(authUser);
+          fetchAllData(authUser.id);
         }
-      } catch (e) {
-        console.error("Error reading saved user:", e);
-        fetchDocuments('guest');
+      } catch (err) {
+        console.error("Auth redirect handling error:", err);
       }
     };
 
-    initAuthAndDocs();
+    handleAuthRedirect();
+
+    // 3. Listen to Supabase Auth State Changes
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (session?.user) {
+        const authUser = {
+          id: session.user.id,
+          email: session.user.email,
+          full_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Student',
+          avatar_url: session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || ''
+        };
+        setUser(authUser);
+        localStorage.setItem('sensei_profile', JSON.stringify(authUser));
+        await syncProfileToBackend(authUser);
+        fetchAllData(authUser.id);
+      } else if (event === 'SIGNED_OUT') {
+        setUser(null);
+        localStorage.removeItem('sensei_profile');
+        setFolders([]);
+        setSessions([]);
+        setActiveSession(null);
+      }
+    });
+
+    return () => {
+      authListener?.subscription?.unsubscribe();
+    };
   }, []);
 
-  const saveUserSession = (userObj) => {
-    setUser(userObj);
-    try {
-      localStorage.setItem('sensei_user', JSON.stringify(userObj));
-    } catch (e) {
-      console.error("Error saving user:", e);
-    }
+  // Settings & Profile Handlers
+  const handleUpdateSettings = (newSettings) => {
+    setSettings((prev) => {
+      const updated = { ...prev, ...newSettings };
+      try {
+        localStorage.setItem('sensei_preferences', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
+    setToast({ type: 'success', message: 'Preferences updated.' });
   };
 
-  // Helper to format user names cleanly
-  const formatUserName = (email, fullName) => {
-    if (fullName && fullName.trim()) {
-      return fullName.trim();
-    }
-    if (!email) return 'Guest User';
-    const prefix = email.split('@')[0];
-    return prefix.charAt(0).toUpperCase() + prefix.slice(1);
+  const handleUpdateProfile = async (newProfile) => {
+    if (!user) return;
+    const updated = { ...user, ...newProfile };
+    setUser(updated);
+    try {
+      localStorage.setItem('sensei_profile', JSON.stringify(updated));
+      if (user.id && user.id !== 'guest') {
+        await fetch(`${API_BASE}/api/profile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updated)
+        });
+      }
+    } catch (e) {}
+    setToast({ type: 'success', message: 'Profile saved.' });
   };
 
-  // Auth Handlers
-  const handleLogin = async (email, password) => {
+  const handleLogOut = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      });
-      const data = await res.json();
+      await signOutUser();
+    } catch (e) {}
+    setUser(null);
+    try {
+      localStorage.removeItem('sensei_profile');
+    } catch (e) {}
+    setFolders([]);
+    setSessions([]);
+    setActiveSession(null);
+    setActiveTab('dashboard');
+    setToast({ type: 'success', message: 'Logged out successfully.' });
+  };
 
-      if (!res.ok || !data.success || !data.user) {
-        return { success: false, error: data.detail || data.error || 'Invalid email or password. Please check your credentials.' };
+  // AuthView Sign In / Sign Up / Google Handlers
+  const handleAuthLogin = async (email, password) => {
+    try {
+      let authUser = null;
+      let errorMsg = '';
+      try {
+        const { user: suUser } = await signInWithEmail(email, password);
+        if (suUser) {
+          authUser = {
+            id: suUser.id,
+            email: suUser.email,
+            full_name: suUser.user_metadata?.full_name || suUser.email?.split('@')[0] || 'Student',
+            avatar_url: suUser.user_metadata?.avatar_url || ''
+          };
+        }
+      } catch (suErr) {
+        errorMsg = suErr.message;
       }
 
-      const loggedUser = {
-        id: data.user.id,
-        email: data.user.email,
-        full_name: data.user.full_name || formatUserName(email)
-      };
+      if (!authUser) {
+        const res = await fetch(`${API_BASE}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (res.ok && data.user) {
+          authUser = data.user;
+        } else {
+          return { success: false, error: data.detail || errorMsg || 'Invalid email or password.' };
+        }
+      }
 
-      setDocuments([]);
-      saveUserSession(loggedUser);
-      setActiveTab('home');
-      fetchDocuments(loggedUser.id);
-      return { success: true };
+      if (authUser) {
+        setUser(authUser);
+        try {
+          localStorage.setItem('sensei_profile', JSON.stringify(authUser));
+        } catch (e) {}
+        await syncProfileToBackend(authUser);
+        fetchAllData(authUser.id);
+        return { success: true };
+      }
+      return { success: false, error: 'Could not log in.' };
     } catch (err) {
-      return { success: false, error: 'Could not connect to authentication service. Please check your connection.' };
+      return { success: false, error: err.message || 'Login failed.' };
     }
   };
 
-  const handleSignUp = async (email, password, fullName) => {
+  const handleAuthSignUp = async (email, password, fullName) => {
     try {
-      const res = await fetch(`${API_BASE}/api/auth/signup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, full_name: fullName })
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.success || !data.user) {
-        return { success: false, error: data.detail || data.error || 'Sign up failed. Please check your details.' };
+      let authUser = null;
+      let requiresConfirmation = false;
+      let errorMsg = '';
+      try {
+        const { user: suUser, session } = await signUpWithEmail(email, password, fullName);
+        if (suUser) {
+          authUser = {
+            id: suUser.id,
+            email: suUser.email,
+            full_name: fullName || suUser.user_metadata?.full_name || suUser.email?.split('@')[0] || 'Student',
+            avatar_url: ''
+          };
+          if (!session) {
+            requiresConfirmation = true;
+          }
+        }
+      } catch (suErr) {
+        errorMsg = suErr.message;
       }
 
-      if (data.requires_confirmation || !data.session) {
-        return { success: true, requires_confirmation: true };
+      if (!authUser && !requiresConfirmation) {
+        const res = await fetch(`${API_BASE}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, full_name: fullName })
+        });
+        const data = await res.json();
+        if (res.ok && data.user) {
+          authUser = data.user;
+        } else {
+          return { success: false, error: data.detail || errorMsg || 'Sign up failed.' };
+        }
       }
 
-      const newUser = {
-        id: data.user.id,
-        email: data.user.email,
-        full_name: data.user.full_name || fullName || formatUserName(email)
-      };
-
-      setDocuments([]);
-      saveUserSession(newUser);
-      setActiveTab('home');
-      fetchDocuments(newUser.id);
-      return { success: true, requires_confirmation: false };
+      // Always enforce explicit confirmation/sign-in view after account registration
+      return { success: true, requires_confirmation: true };
     } catch (err) {
-      return { success: false, error: 'Could not connect to authentication service.' };
+      return { success: false, error: err.message || 'Sign up failed.' };
     }
   };
 
   const handleGoogleAuth = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/auth/google-url?redirect_to=${encodeURIComponent(window.location.origin)}`);
+      await signInWithGoogle();
+    } catch (err) {
+      // Fallback to backend redirect endpoint
+      try {
+        const redirectUri = window.location.origin;
+        const res = await fetch(`${API_BASE}/api/auth/google-url?redirect_to=${encodeURIComponent(redirectUri)}`);
+        const data = await res.json();
+        if (res.ok && data.url) {
+          window.location.href = data.url;
+          return;
+        }
+      } catch (e) {}
+      setToast({ type: 'error', message: err.message || 'Google sign-in is currently unavailable.' });
+    }
+  };
+
+  // Auto-dismiss toast
+  useEffect(() => {
+    if (toast) {
+      const timer = setTimeout(() => setToast(null), 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [toast]);
+
+
+
+
+
+
+
+  // Folder Actions
+  const handleCreateFolder = async (folderName) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/folders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, name: folderName })
+      });
       const data = await res.json();
-      if (data.url) {
-        window.location.href = data.url;
-        return;
+      if (res.ok && data.folder) {
+        setFolders((prev) => [...prev, data.folder]);
+        fetchAllData(user.id);
+        setToast({ type: 'success', message: `Folder "${folderName}" created.` });
       }
     } catch (e) {
-      console.error("Google auth error:", e);
+      setToast({ type: 'error', message: 'Could not create folder.' });
     }
-    const demoGoogleUser = { id: 'demo-google-user', email: 'alex.smith@university.edu', full_name: 'Alex Smith' };
-    setDocuments([]);
-    saveUserSession(demoGoogleUser);
-    setActiveTab('home');
-    fetchDocuments(demoGoogleUser.id);
   };
 
-  const handleGuestMode = () => {
-    const guestUser = { id: 'guest', full_name: 'Guest User', email: '' };
-    saveUserSession(guestUser);
-    setActiveTab('home');
-    fetchDocuments('guest');
+  const handleRenameFolder = async (folderId, newName) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/folders/${folderId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, name: newName })
+      });
+      if (res.ok) {
+        setFolders((prev) => prev.map((f) => (f.id === folderId ? { ...f, name: newName } : f)));
+        setSessions((prev) => prev.map((s) => (s.folder_id === folderId ? { ...s, folder_name: newName } : s)));
+        setToast({ type: 'success', message: `Folder renamed to "${newName}".` });
+      }
+    } catch (e) {
+      setToast({ type: 'error', message: 'Could not rename folder.' });
+    }
   };
 
-  const handleLogout = () => {
-    const guestObj = { id: 'guest', full_name: 'Guest User', email: '' };
-    setDocuments([]);
-    setActiveSession(null);
-    saveUserSession(guestObj);
-    setActiveTab('home');
-    fetchDocuments('guest');
+  const handleDeleteFolder = async (folderId) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/folders/${folderId}?user_id=${user.id}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setFolders((prev) => prev.filter((f) => f.id !== folderId));
+        setSessions((prev) => prev.filter((s) => s.folder_id !== folderId));
+        if (activeSession && activeSession.folder_id === folderId) {
+          setActiveSession(null);
+          setActiveTab('sessions');
+        }
+        fetchAllData(user.id);
+        setToast({ type: 'success', message: 'Folder and contained sessions deleted.' });
+      }
+    } catch (e) {
+      setToast({ type: 'error', message: 'Could not delete folder.' });
+    }
   };
 
-  // Session Handlers
-  const handleUploadFiles = async (files) => {
-    setIsProcessing(true);
-    const fileName = files[0]?.name || 'Study Material';
-    const cleanTitle = fileName.replace(/\.[^/.]+$/, '');
-    
-    // Optimistically add document with "• Summarizing..." status tag
-    const tempDocItem = {
-      title: cleanTitle,
-      source_name: fileName,
-      status: '• Summarizing...',
-      isSummarizing: true
-    };
-
-    setDocuments(prev => [tempDocItem, ...prev.filter(d => (typeof d === 'string' ? d : d.source_name || d.title) !== fileName)]);
-
-    // Instantly transition to workspace with summarizing indicator
+  // Session Actions
+  const handleSelectSession = (session) => {
     setActiveSession({
-      thread_id: 'summarizing-' + Date.now(),
-      source_names: [fileName],
-      summaries: { Overview: '• Summarizing your document... Sensei is parsing pages and extracting key concepts.' },
-      chatHistory: [{ role: 'assistant', content: `Summarizing ${cleanTitle}... Ask any question once processing finishes.` }]
+      ...session,
+      chatHistory: session.chatHistory || session.chat_history || []
     });
-    setIsNewSessionOpen(false);
-    setActiveTab('summary');
+    setActiveTab('workspace');
+  };
 
+  const handleMoveSession = async (sessionId, destinationFolderId) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, folder_id: destinationFolderId })
+      });
+      const data = await res.json();
+      if (res.ok && data.session) {
+        setSessions((prev) => prev.map((s) => (s.id === sessionId ? data.session : s)));
+        if (activeSession && activeSession.id === sessionId) {
+          setActiveSession(data.session);
+        }
+        fetchAllData(user.id);
+        setToast({ type: 'success', message: `Moved to folder "${data.session.folder_name}".` });
+      }
+    } catch (e) {
+      setToast({ type: 'error', message: 'Could not move session.' });
+    }
+  };
+
+  const handleRenameSession = async (sessionId, newTitle) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/sessions/${sessionId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, title: newTitle })
+      });
+      const data = await res.json();
+      if (res.ok && data.session) {
+        setSessions((prev) => prev.map((s) => (s.id === sessionId ? data.session : s)));
+        if (activeSession && activeSession.id === sessionId) {
+          setActiveSession(data.session);
+        }
+        setToast({ type: 'success', message: `Session renamed to "${newTitle}".` });
+      }
+    } catch (e) {
+      setToast({ type: 'error', message: 'Could not rename session.' });
+    }
+  };
+
+  const handleDeleteSession = async (sessionId) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/sessions/${sessionId}?user_id=${user.id}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        if (activeSession && activeSession.id === sessionId) {
+          setActiveSession(null);
+          setActiveTab('sessions');
+        }
+        fetchAllData(user.id);
+        setToast({ type: 'success', message: 'Session deleted.' });
+      }
+    } catch (e) {
+      setToast({ type: 'error', message: 'Could not delete session.' });
+    }
+  };
+
+  // Upload Multi-Document Session Handler
+  const handleUploadMultiDocSession = async (files, folderId, sessionTitle) => {
+    setIsProcessing(true);
     const formData = new FormData();
-    formData.append('user_id', user ? user.id : 'guest');
-    files.forEach((file) => formData.append('files', file));
+    formData.append('user_id', user.id);
+    formData.append('folder_id', folderId || 'default');
+    formData.append('session_title', sessionTitle || '');
+    formData.append('summary_style', settings.summaryStyle || 'detailed');
+    files.forEach((f) => formData.append('files', f));
 
     try {
       const res = await fetch(`${API_BASE}/api/upload`, {
@@ -336,193 +562,44 @@ export default function App() {
       });
       const data = await res.json();
 
-      if (res.ok && data.success) {
+      if (res.ok && data.success && data.session) {
         const newSession = {
-          thread_id: data.thread_id,
-          source_names: data.source_names,
-          summaries: data.summaries,
+          ...data.session,
           chatHistory: [
             { role: 'assistant', content: data.initial_message }
           ]
         };
+        setSessions((prev) => [newSession, ...prev]);
         setActiveSession(newSession);
-        if (data.summaries) {
-          Object.entries(data.summaries).forEach(([sName, sText]) => {
-            saveCachedSummary(sName, sText);
-          });
-        }
-        fetchDocuments();
+        setActiveTab('workspace');
+        setIsNewSessionOpen(false);
+        fetchAllData(user.id);
         setToast({
           type: 'success',
-          message: `"${fileName}" has been summarized and vector indexed.`
+          message: `Session "${newSession.title}" indexed with ${files.length} document(s).`
         });
       } else {
         setToast({
           type: 'error',
-          message: "Upload error: " + (data.detail || "Failed to process files")
+          message: data.detail || 'Failed to process files.'
         });
       }
     } catch (e) {
       setToast({
         type: 'error',
-        message: "Error processing upload: " + e.message
+        message: 'Upload network error: ' + e.message
       });
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleSelectExistingSession = async (sourceNames) => {
-    const docName = Array.isArray(sourceNames) ? sourceNames[0] : sourceNames;
-    const cleanTitle = customTitles[docName] || (typeof docName === 'string' ? docName.replace(/\.[^/.]+$/, '') : (docName.title || 'Document'));
-
-    // Token optimization: check if summary is already cached in memory or storage
-    const existingSummary = cachedSummaries[docName];
-    if (existingSummary) {
-      setActiveSession({
-        thread_id: 'session-' + Date.now(),
-        source_names: [typeof docName === 'string' ? docName : docName.source_name || docName.title],
-        summaries: typeof existingSummary === 'string' ? { [docName]: existingSummary } : existingSummary,
-        chatHistory: [
-          { role: 'assistant', content: `Welcome back to ${cleanTitle}. Your summary is loaded.` }
-        ]
-      });
-      setActiveTab('summary');
-
-      // Async background thread registration without re-running token generation
-      fetch(`${API_BASE}/api/start-existing-session?user_id=${user ? user.id : 'guest'}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Array.isArray(sourceNames) ? sourceNames : [sourceNames])
-      }).catch(() => {});
-      return;
-    }
-
-    // Instant optimistic transition (<10ms UI latency)
-    setActiveSession({
-      thread_id: 'loading-' + Date.now(),
-      source_names: [typeof docName === 'string' ? docName : docName.source_name || docName.title],
-      summaries: { Overview: `Loading notes for ${cleanTitle}...` },
-      chatHistory: [{ role: 'assistant', content: `Opening ${cleanTitle}...` }]
-    });
-    setActiveTab('summary');
-    setIsProcessing(true);
-
-    try {
-      const res = await fetch(`${API_BASE}/api/start-existing-session?user_id=${user ? user.id : 'guest'}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Array.isArray(sourceNames) ? sourceNames : [sourceNames])
-      });
-      const data = await res.json();
-
-      if (res.ok && data.success) {
-        const newSession = {
-          thread_id: data.thread_id,
-          source_names: data.source_names,
-          summaries: data.summaries,
-          chatHistory: [
-            { role: 'assistant', content: data.initial_message }
-          ]
-        };
-        setActiveSession(newSession);
-        if (data.summaries) {
-          Object.entries(data.summaries).forEach(([sName, sText]) => {
-            saveCachedSummary(sName, sText);
-          });
-        }
-      }
-    } catch (e) {
-      console.error("Error loading existing session:", e);
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  const handleRenameSession = async (sourceName, newTitle) => {
-    if (!sourceName || !newTitle) return;
-    setCustomTitles(prev => {
-      const updated = { ...prev, [sourceName]: newTitle };
-      try {
-        localStorage.setItem('sensei_doc_titles', JSON.stringify(updated));
-      } catch (e) {
-        console.error("Error saving custom titles:", e);
-      }
-      return updated;
-    });
-
-    try {
-      const userId = user && user.id !== 'guest' ? user.id : 'guest';
-      await fetch(`${API_BASE}/api/documents/rename`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: userId,
-          source_name: sourceName,
-          new_title: newTitle
-        })
-      });
-    } catch (e) {
-      console.error("Backend rename failed:", e);
-    }
-
-    setToast({
-      type: 'success',
-      message: `Session renamed to "${newTitle}".`
-    });
-  };
-
-  const handleDeleteDocument = async (sourceName) => {
-    try {
-      const userId = user && user.id !== 'guest' ? user.id : 'guest';
-      const res = await fetch(`${API_BASE}/api/documents/delete?source_name=${encodeURIComponent(sourceName)}&user_id=${userId}`, {
-        method: 'DELETE'
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setDocuments(prev => prev.filter(d => (typeof d === 'string' ? d : d.source_name || d.title) !== sourceName));
-        setCustomTitles(prev => {
-          const updated = { ...prev };
-          delete updated[sourceName];
-          try { localStorage.setItem('sensei_doc_titles', JSON.stringify(updated)); } catch (e) {}
-          return updated;
-        });
-        setCachedSummaries(prev => {
-          const updated = { ...prev };
-          delete updated[sourceName];
-          try { localStorage.setItem('sensei_cached_summaries', JSON.stringify(updated)); } catch (e) {}
-          return updated;
-        });
-
-        if (activeSession && activeSession.source_names && activeSession.source_names.includes(sourceName)) {
-          setActiveSession(null);
-          setActiveTab('home');
-        }
-        setToast({
-          type: 'success',
-          message: `Session "${sourceName.replace(/\.[^/.]+$/, '')}" was permanently deleted.`
-        });
-      } else {
-        setToast({
-          type: 'error',
-          message: "Failed to delete: " + (data.detail || "Error deleting file")
-        });
-      }
-    } catch (e) {
-      console.error("Error deleting document:", e);
-      setToast({
-        type: 'error',
-        message: "Network error occurred while deleting document."
-      });
-    }
-  };
-
-  // Chat Q&A Handler
+  // Chat Q&A Message Sender
   const handleSendMessage = async (messageText) => {
     if (!activeSession) return;
     setIsChatSending(true);
 
-    const updatedHistory = [...activeSession.chatHistory, { role: 'user', content: messageText }];
+    const updatedHistory = [...(activeSession.chatHistory || []), { role: 'user', content: messageText }];
     setActiveSession({ ...activeSession, chatHistory: updatedHistory });
 
     try {
@@ -530,10 +607,13 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          user_id: user ? user.id : 'guest',
-          thread_id: activeSession.thread_id,
-          source_names: activeSession.source_names,
-          message: messageText
+          user_id: user.id,
+          thread_id: activeSession.thread_id || 'thread-1',
+          source_names: activeSession.source_names || [],
+          message: messageText,
+          personality: settings.aiPersonality || 'direct',
+          search_scope: settings.searchScope || 'strict',
+          session_id: activeSession.id
         })
       });
       const data = await res.json();
@@ -541,7 +621,10 @@ export default function App() {
       if (res.ok && data.content) {
         setActiveSession((prev) => ({
           ...prev,
-          chatHistory: [...prev.chatHistory, { role: 'assistant', content: data.content, citations: data.citations || [] }]
+          chatHistory: [
+            ...(prev.chatHistory || []),
+            { role: 'assistant', content: data.content, citations: data.citations || [] }
+          ]
         }));
       }
     } catch (e) {
@@ -551,141 +634,162 @@ export default function App() {
     }
   };
 
-  // 1. If activeTab is 'auth' (or user is signing in), render AuthView
-  if (activeTab === 'auth') {
+  // Strict Authentication Barrier: Zero guest access, zero unauthenticated data leaks
+  if (!user || !user.id || user.id === 'guest') {
     return (
-      <AuthView
-        onLogin={handleLogin}
-        onSignUp={handleSignUp}
-        onGoogleAuth={handleGoogleAuth}
-        onGuestMode={handleGuestMode}
-      />
+      <>
+        <AuthView
+          onLogin={handleAuthLogin}
+          onSignUp={handleAuthSignUp}
+          onGoogleAuth={handleGoogleAuth}
+        />
+        {toast && (
+          <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 bg-[#1a1a1a] dark:bg-[#222222] text-white px-4 py-3 rounded-xl shadow-2xl border border-white/10 dark:border-white/20 animate-fade-in text-xs font-medium font-sans-ui">
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="size-4 text-[#4ade80] shrink-0" />
+            ) : (
+              <AlertCircle className="size-4 text-[#f87171] shrink-0" />
+            )}
+            <span>{toast.message}</span>
+            <button
+              onClick={() => setToast(null)}
+              className="ml-2 text-white/60 hover:text-white cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
+      </>
     );
   }
 
-  // 2. 404 View
-  if (activeTab === '404') {
-    return (
-      <NotFoundView
-        onGoHome={() => setActiveTab('home')}
-      />
-    );
-  }
-
-  // 3. Main Sensei Application Layout
   return (
-    <div className="min-h-screen bg-[#fafafa] text-[#1a1a1a] flex font-sans">
-      {/* Sidebar Navigation */}
+    <div className="min-h-screen bg-[#fafafa] dark:bg-[#121212] text-[#1a1a1a] dark:text-[#f5f5f5] flex font-sans transition-colors">
+      {/* Consolidated Sidebar (Dashboard, Sessions, Settings) */}
       {!isSidebarCollapsed && (
         <Sidebar
           user={user}
           activeSession={activeSession}
           activeTab={activeTab}
-          onTabChange={setActiveTab}
-          onOpenAuth={() => setActiveTab('auth')}
+          onTabChange={(tab) => {
+            if (tab === 'workspace' && !activeSession) {
+              setActiveTab('sessions');
+            } else {
+              setActiveTab(tab);
+            }
+          }}
           onToggleCollapse={() => setIsSidebarCollapsed(true)}
-          customTitles={customTitles}
+          onOpenAuth={() => setIsAuthModalOpen(true)}
         />
       )}
 
-      {/* Floating Unhide Sidebar Button when Collapsed */}
+      {/* Floating Unhide Sidebar Button when Collapsed: Simple compact arrow, moved down */}
       {isSidebarCollapsed && (
         <button
           type="button"
           onClick={() => setIsSidebarCollapsed(false)}
-          className="fixed top-4 left-4 z-40 h-9 px-3 rounded-lg bg-white border border-[#e4e3df] text-[#5f5f5b] hover:text-[#1a1a1a] hover:bg-[#f5f5f3] shadow-xs cursor-pointer transition-colors flex items-center gap-2 text-xs font-semibold font-sans-ui"
+          className="fixed top-16 left-3 z-40 size-8 rounded-full bg-white dark:bg-[#1c1c1c] border border-[#e4e3df] dark:border-[#2e2e2e] text-[#5f5f5b] dark:text-[#a3a3a3] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5] hover:bg-[#f5f5f3] dark:hover:bg-[#282828] shadow-sm cursor-pointer transition-colors flex items-center justify-center"
           title="Show sidebar"
         >
-          <PanelLeftOpen className="size-4" strokeWidth={1.8} />
-          <span>Show Sidebar</span>
+          <ChevronRight className="size-4" strokeWidth={2} />
         </button>
       )}
 
-      {/* Main Content Area */}
-      <div className={`flex-1 flex flex-col min-w-0 bg-[#fafafa] ${isSidebarCollapsed ? 'pt-8 md:pt-4' : ''}`}>
-        {activeTab === 'home' && (
-          <HomeView
-            documents={documents}
+      {/* Main Content View Switcher */}
+      <div className={`flex-1 flex flex-col min-w-0 bg-[#fafafa] dark:bg-[#121212] ${isSidebarCollapsed ? 'pt-8 md:pt-4' : ''}`}>
+        {/* 1. Dashboard View */}
+        {(activeTab === 'dashboard' || activeTab === 'home') && (
+          <DashboardView
+            metrics={metrics}
+            sessions={sessions}
             user={user}
             onNewSession={() => setIsNewSessionOpen(true)}
-            onSelectSession={handleSelectExistingSession}
-            onDeleteSession={handleDeleteDocument}
-            onRenameSession={handleRenameSession}
+            onSelectSession={handleSelectSession}
             onTabChange={setActiveTab}
-            customTitles={customTitles}
           />
         )}
 
+        {/* 2. Sessions View */}
         {activeTab === 'sessions' && (
           <SessionsView
-            documents={documents}
+            folders={folders}
+            sessions={sessions}
             user={user}
             onNewSession={() => setIsNewSessionOpen(true)}
-            onSelectSession={handleSelectExistingSession}
-            onDeleteSession={handleDeleteDocument}
+            onSelectSession={handleSelectSession}
+            onCreateFolder={handleCreateFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={handleDeleteFolder}
             onRenameSession={handleRenameSession}
-            onTabChange={setActiveTab}
-            customTitles={customTitles}
+            onMoveSession={handleMoveSession}
+            onDeleteSession={handleDeleteSession}
           />
         )}
 
+        {/* 3. Settings View */}
         {activeTab === 'settings' && (
           <SettingsView
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
             user={user}
-            onLogout={handleLogout}
-            onOpenAuth={() => setActiveTab('auth')}
+            onUpdateProfile={handleUpdateProfile}
+            onLogOut={handleLogOut}
           />
         )}
 
-        {(activeTab === 'summary' || activeTab === 'ask') && (
+        {/* 4. Unified Session Workspace View */}
+        {activeTab === 'workspace' && activeSession && (
           <UnifiedWorkspace
             session={activeSession}
+            user={user}
+            settings={settings}
+            folders={folders}
             onSendMessage={handleSendMessage}
             isChatSending={isChatSending}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
+            onBack={() => setActiveTab('sessions')}
+            onMoveSession={handleMoveSession}
+            onRenameSession={handleRenameSession}
             API_BASE={API_BASE}
-            user={user}
-            customTitles={customTitles}
+            onMetricRecorded={fetchAllData}
           />
         )}
 
-        {activeTab === 'flashcards' && (
-          <FlashcardsTab
-            session={activeSession}
-            user={user}
-            API_BASE={API_BASE}
-            onTabChange={setActiveTab}
-            documents={documents}
-            customTitles={customTitles}
-          />
-        )}
-
-        {activeTab === 'quiz' && (
-          <QuizTab
-            session={activeSession}
-            user={user}
-            API_BASE={API_BASE}
-            onTabChange={setActiveTab}
-            documents={documents}
-            customTitles={customTitles}
-          />
+        {/* 404 Fallback */}
+        {activeTab === '404' && (
+          <NotFoundView onGoHome={() => setActiveTab('dashboard')} />
         )}
       </div>
 
-      {/* Upload Material Modal */}
+      {/* Upload Multi-Document Material Modal */}
       <NewSessionModal
         isOpen={isNewSessionOpen}
         onClose={() => setIsNewSessionOpen(false)}
-        onUpload={handleUploadFiles}
-        onSelectExisting={handleSelectExistingSession}
-        existingDocs={documents}
+        onUpload={handleUploadMultiDocSession}
+        folders={folders}
         isProcessing={isProcessing}
+      />
+
+      {/* User Sign In / Sign Up Modal */}
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        onSuccess={(authenticatedUser) => {
+          setUser(authenticatedUser);
+          try {
+            localStorage.setItem('sensei_profile', JSON.stringify(authenticatedUser));
+          } catch (e) {}
+          fetchAllData(authenticatedUser.id);
+          setToast({
+            type: 'success',
+            message: `Signed in as ${authenticatedUser.full_name || authenticatedUser.email}!`
+          });
+        }}
+        API_BASE={API_BASE}
       />
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 bg-[#1a1a1a] text-white px-4 py-3 rounded-xl shadow-2xl border border-white/10 animate-fade-in text-xs font-medium">
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 bg-[#1a1a1a] dark:bg-[#222222] text-white px-4 py-3 rounded-xl shadow-2xl border border-white/10 dark:border-white/20 animate-fade-in text-xs font-medium font-sans-ui">
           {toast.type === 'success' ? (
             <CheckCircle2 className="size-4 text-[#4ade80] shrink-0" />
           ) : (

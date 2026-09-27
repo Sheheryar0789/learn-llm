@@ -12,8 +12,10 @@ class Retriever:
     Hybrid Retriever combining Vector (MMR) Similarity Search with BM25 Keyword Search
     using Reciprocal Rank Fusion (RRF). Strictly user-isolated.
     """
-    def __init__(self, source_names, user_id: str = "guest", path=None, persist_directory="./chroma_db"):
-        self.user_id = user_id or "guest"
+    def __init__(self, source_names, user_id: str, path=None, persist_directory="./chroma_db"):
+        if not user_id or user_id.strip() == "guest":
+            raise ValueError("user_id is required and cannot be guest.")
+        self.user_id = user_id.strip()
         self.source_names = source_names if isinstance(source_names, list) else [source_names]
         self.persist_directory = persist_directory
 

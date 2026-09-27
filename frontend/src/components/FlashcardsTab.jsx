@@ -1,12 +1,28 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, Plus, Sparkles, Loader2, Layers, X, Check } from 'lucide-react';
+import { 
+  ChevronLeft, 
+  ChevronRight, 
+  RotateCcw, 
+  Shuffle, 
+  Plus, 
+  Sparkles, 
+  Loader2, 
+  Layers, 
+  X, 
+  Check 
+} from 'lucide-react';
+import { truncateMiddle } from '../utils/formatters';
 
-export default function FlashcardsTab({ session, user, API_BASE = 'http://localhost:8000', documents = [], customTitles = {} }) {
-  const [selectedDoc, setSelectedDoc] = useState(
-    session?.source_names?.[0] || (documents[0] ? (typeof documents[0] === 'string' ? documents[0] : documents[0].source_name || documents[0].title) : '')
-  );
+export default function FlashcardsTab({
+  session,
+  user,
+  settings = {},
+  API_BASE = 'http://localhost:8000',
+  onFlashcardReviewed
+}) {
+  const sessionDocs = session?.source_names || [];
+  const defaultCount = 10; // default 10 flashcards
 
-  // Cards start completely empty - NO hardcoded default cards
   const [cards, setCards] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
@@ -19,44 +35,78 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
   const [customAnswer, setCustomAnswer] = useState('');
   const [isSubmittingCustom, setIsSubmittingCustom] = useState(false);
 
-  // Fetch cards whenever selected document changes
+  // Fetch cards on mount or session change
   useEffect(() => {
-    if (selectedDoc) {
-      fetchCards(selectedDoc);
-    } else if (session?.source_names?.[0]) {
-      setSelectedDoc(session.source_names[0]);
-      fetchCards(session.source_names[0]);
+    if (sessionDocs.length > 0) {
+      fetchCards(sessionDocs[0]);
     } else {
       setCards([]);
     }
-  }, [selectedDoc, session?.source_names, user?.id]);
+  }, [sessionDocs, user?.id]);
 
-  // Keyboard Navigation
+  // Space key to flip card & Arrow keys to navigate
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (cards.length === 0) return;
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea')) return;
-      
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) {
+        return;
+      }
+
       if (e.key === 'ArrowRight') {
         setCurrentIndex((i) => Math.min(cards.length - 1, i + 1));
         setIsFlipped(false);
       } else if (e.key === 'ArrowLeft') {
         setCurrentIndex((i) => Math.max(0, i - 1));
         setIsFlipped(false);
-      } else if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) {
+      } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
-        setIsFlipped((f) => !f);
+        handleFlip();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cards]);
+  }, [cards, isFlipped]);
+
+  const handleFlip = () => {
+    const nextFlipped = !isFlipped;
+    setIsFlipped(nextFlipped);
+
+    // If flipping to reveal answer, track review metric
+    if (nextFlipped) {
+      fetch(`${API_BASE}/api/metrics/event`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user?.id,
+          event_type: 'flashcard_reviewed',
+          amount: 1
+        })
+      })
+      .then(() => {
+        if (onFlashcardReviewed) onFlashcardReviewed();
+      })
+      .catch(() => {});
+    }
+  };
+
+  const handleShuffle = () => {
+    if (cards.length <= 1) return;
+    const shuffled = [...cards];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    setCards(shuffled);
+    setCurrentIndex(0);
+    setIsFlipped(false);
+  };
 
   const fetchCards = async (sourceName) => {
     if (!sourceName) return;
     setIsLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/flashcards/${encodeURIComponent(sourceName)}?user_id=${user ? user.id : 'guest'}`);
+      const res = await fetch(`${API_BASE}/api/flashcards/${encodeURIComponent(sourceName)}?user_id=${user?.id}`);
       const data = await res.json();
       if (data.cards && Array.isArray(data.cards)) {
         setCards(data.cards);
@@ -74,16 +124,16 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
   };
 
   const handleGenerateAI = async () => {
-    if (!selectedDoc || isGenerating) return;
+    if (sessionDocs.length === 0 || isGenerating) return;
     setIsGenerating(true);
     try {
       const res = await fetch(`${API_BASE}/api/flashcards/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          user_id: user ? user.id : 'guest',
-          source_name: selectedDoc,
-          num_cards: 8
+          user_id: user?.id,
+          source_names: sessionDocs,
+          num_cards: defaultCount
         })
       });
       const data = await res.json();
@@ -91,6 +141,8 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
         setCards(data.cards);
         setCurrentIndex(0);
         setIsFlipped(false);
+        // Refresh dashboard metrics immediately
+        if (onFlashcardReviewed) onFlashcardReviewed();
       }
     } catch (e) {
       console.error("Error generating flashcards with AI:", e);
@@ -101,7 +153,7 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
 
   const handleAddCustomCard = async (e) => {
     e.preventDefault();
-    if (!customQuestion.trim() || !customAnswer.trim() || !selectedDoc) return;
+    if (!customQuestion.trim() || !customAnswer.trim() || sessionDocs.length === 0) return;
     setIsSubmittingCustom(true);
 
     const newCard = {
@@ -114,8 +166,8 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          user_id: user ? user.id : 'guest',
-          source_name: selectedDoc,
+          user_id: user?.id,
+          source_name: sessionDocs[0],
           question: newCard.question,
           answer: newCard.answer
         })
@@ -132,9 +184,9 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
       setCustomAnswer('');
       setIsAddModalOpen(false);
       setIsFlipped(false);
+      if (onFlashcardReviewed) onFlashcardReviewed();
     } catch (err) {
       console.error("Error adding custom flashcard:", err);
-      // Optimistic fallback
       setCards(prev => [...prev, newCard]);
       setCurrentIndex(cards.length);
       setIsAddModalOpen(false);
@@ -143,132 +195,89 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
     }
   };
 
-  const defaultDocTitle = selectedDoc ? selectedDoc.replace(/\.[^/.]+$/, '') : (session?.source_names?.[0]?.replace(/\.[^/.]+$/, '') || 'Study Material');
-  const docTitle = (selectedDoc && customTitles[selectedDoc]) ? customTitles[selectedDoc] : defaultDocTitle;
+  const sessionTitle = session?.title || sessionDocs[0] || 'Study Deck';
   const currentCard = cards[currentIndex];
 
   return (
-    <main className="flex min-h-screen flex-col px-6 py-10 md:px-12 flex-1 bg-[#fafafa]">
-      {/* Top Header & Document Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#e4e3df]">
+    <div className="flex-1 flex flex-col font-sans-ui max-w-4xl mx-auto w-full py-6 px-4 md:px-8">
+      {/* Header and Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#e4e3df] dark:border-[#2e2e2e]">
         <div>
-          <h1 className="text-xl font-semibold text-[#1a1a1a] tracking-tight font-reading">
-            Flashcards
-          </h1>
-          <p className="mt-0.5 text-xs text-[#5f5f5b]">
-            {docTitle} · {cards.length > 0 ? `${cards.length} cards available` : 'No cards generated'}
+          <h2 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#f5f5f5] font-reading">
+            Interactive Flashcards
+          </h2>
+          <p className="mt-0.5 text-xs text-[#5f5f5b] dark:text-[#a3a3a3]">
+            {truncateMiddle(sessionTitle, 36)} · {cards.length > 0 ? `${cards.length} cards in deck` : 'No cards generated'}
           </p>
         </div>
 
-        {/* Action Controls & Document Selector */}
-        <div className="flex items-center gap-3 flex-wrap">
-          {documents.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[#5f5f5b]">Deck:</span>
-              <select
-                value={selectedDoc}
-                onChange={(e) => setSelectedDoc(e.target.value)}
-                className="h-9 px-3 bg-white border border-[#e4e3df] rounded-lg text-xs font-medium text-[#1a1a1a] focus:outline-none focus:border-[#2b5747] cursor-pointer"
-              >
-                {documents.map((doc, idx) => {
-                  const name = typeof doc === 'string' ? doc : (doc.source_name || doc.title);
-                  const optTitle = customTitles[name] || name.replace(/\.[^/.]+$/, '');
-                  return (
-                    <option key={`${name}-${idx}`} value={name}>
-                      {optTitle}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
+        {/* Action Controls */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setIsAddModalOpen(true)}
+            className="h-8.5 px-3 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#1a1a1a] dark:text-[#f5f5f5] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors shadow-2xs"
+          >
+            <Plus className="size-3.5 text-[#2b5747] dark:text-[#34d399]" />
+            <span>Add Card</span>
+          </button>
 
-          {selectedDoc && (
-            <>
-              <button
-                type="button"
-                onClick={() => setIsAddModalOpen(true)}
-                className="h-9 px-3.5 rounded-lg border border-[#e4e3df] bg-white hover:bg-[#f5f5f3] text-[#1a1a1a] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors shadow-2xs"
-              >
-                <Plus className="size-3.5 text-[#2b5747]" />
-                <span>Add Card</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleGenerateAI}
-                disabled={isGenerating}
-                className="h-9 px-3.5 rounded-lg bg-[#2b5747] hover:bg-[#234538] text-white inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors shadow-2xs disabled:opacity-50"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="size-3.5 animate-spin" />
-                    <span>Generating...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="size-3.5" />
-                    <span>{cards.length > 0 ? 'Generate More' : 'Generate with AI'}</span>
-                  </>
-                )}
-              </button>
-            </>
-          )}
+          {/* Button strictly says "Generate" */}
+          <button
+            type="button"
+            onClick={handleGenerateAI}
+            disabled={isGenerating || sessionDocs.length === 0}
+            className="h-8.5 px-4 rounded-lg bg-[#2b5747] hover:bg-[#234538] dark:bg-[#2b5747] dark:hover:bg-[#234538] text-white inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors shadow-2xs disabled:opacity-50"
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" />
+                <span>Generating...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="size-3.5" />
+                <span>Generate</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Main Flashcard Scene */}
+      {/* Main Flashcard Card Scene */}
       <div className="flex flex-1 flex-col items-center justify-center py-8">
         {isLoading ? (
           <div className="flex flex-col items-center justify-center p-12 text-center">
-            <Loader2 className="w-8 h-8 animate-spin text-[#2b5747] mb-3" />
-            <p className="text-sm font-medium text-[#1a1a1a]">Loading flashcards...</p>
-          </div>
-        ) : !selectedDoc ? (
-          <div className="max-w-md w-full bg-white rounded-2xl border border-[#e4e3df] p-10 text-center shadow-xs">
-            <Layers className="w-10 h-10 text-[#888888] mx-auto mb-3" strokeWidth={1.5} />
-            <h3 className="text-base font-semibold text-[#1a1a1a]">Select a Document Session</h3>
-            <p className="text-xs text-[#5f5f5b] mt-1.5 leading-relaxed">
-              Upload a study document or choose an existing document to view and generate flashcards.
-            </p>
+            <Loader2 className="w-8 h-8 animate-spin text-[#2b5747] dark:text-[#34d399] mb-3" />
+            <p className="text-sm font-medium text-[#1a1a1a] dark:text-[#f5f5f5]">Loading flashcards...</p>
           </div>
         ) : cards.length === 0 ? (
-          /* Empty State when no flashcards exist */
-          <div className="max-w-md w-full bg-white rounded-2xl border border-[#e4e3df] p-10 text-center shadow-xs animate-fade-in">
-            <div className="w-12 h-12 rounded-xl bg-[#e8efeb] text-[#2b5747] flex items-center justify-center mx-auto mb-4">
-              <Layers className="w-6 h-6" strokeWidth={1.7} />
+          <div className="max-w-md w-full bg-white dark:bg-[#1c1c1c] rounded-2xl border border-[#e4e3df] dark:border-[#2e2e2e] p-10 text-center shadow-xs">
+            <div className="size-12 rounded-xl bg-[#e8efeb] dark:bg-[#1f362a] text-[#2b5747] dark:text-[#34d399] flex items-center justify-center mx-auto mb-4">
+              <Layers className="size-6" strokeWidth={1.8} />
             </div>
-            <h3 className="text-base font-semibold text-[#1a1a1a]">
+            <h3 className="text-base font-semibold text-[#1a1a1a] dark:text-[#f5f5f5]">
               No Flashcards Generated Yet
             </h3>
-            <p className="text-xs text-[#5f5f5b] mt-2 leading-relaxed">
-              There are no study cards for <span className="font-semibold text-[#1a1a1a]">"{docTitle}"</span> yet. Generate cards with Sensei AI based on the material, or manually add your own cards.
+            <p className="text-xs text-[#5f5f5b] dark:text-[#a3a3a3] mt-2 leading-relaxed">
+              Synthesize an interactive 10-card study deck from your session documents with Sensei AI, or create your own custom cards.
             </p>
             <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={handleGenerateAI}
-                disabled={isGenerating}
-                className="w-full sm:w-auto h-10 px-5 rounded-lg bg-[#2b5747] hover:bg-[#234538] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-2xs"
+                disabled={isGenerating || sessionDocs.length === 0}
+                className="w-full sm:w-auto h-9 px-5 rounded-lg bg-[#2b5747] hover:bg-[#234538] dark:bg-[#2b5747] dark:hover:bg-[#234538] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-2xs disabled:opacity-50"
               >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Generating...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    <span>Generate with AI</span>
-                  </>
-                )}
+                <Sparkles className="size-3.5" />
+                <span>{isGenerating ? 'Generating...' : 'Generate'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setIsAddModalOpen(true)}
-                className="w-full sm:w-auto h-10 px-4 rounded-lg border border-[#e4e3df] bg-white hover:bg-[#f5f5f3] text-[#1a1a1a] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                className="w-full sm:w-auto h-9 px-4 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#1a1a1a] dark:text-[#f5f5f5] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-2xs"
               >
-                <Plus className="w-4 h-4 text-[#2b5747]" />
+                <Plus className="size-3.5 text-[#2b5747] dark:text-[#34d399]" />
                 <span>Add Card Manually</span>
               </button>
             </div>
@@ -277,41 +286,43 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
           /* Active Flashcards Deck Display */
           <div className="w-full max-w-xl">
             <div
-              onClick={() => setIsFlipped(!isFlipped)}
-              className={`w-full aspect-[1.5/1] rounded-2xl border p-8 md:p-10 flex flex-col justify-between shadow-xs cursor-pointer select-none transition-all duration-300 ${
-                isFlipped ? 'bg-[#f8f5ee] border-[#e8dfc8]' : 'bg-white border-[#e4e3df]'
+              onClick={handleFlip}
+              className={`w-full aspect-[1.5/1] rounded-2xl border p-8 md:p-10 flex flex-col justify-between shadow-2xs cursor-pointer select-none transition-all duration-200 ${
+                isFlipped 
+                  ? 'bg-[#f5f5f3] dark:bg-[#222222] border-[#2b5747]/40 dark:border-[#34d399]/40' 
+                  : 'bg-white dark:bg-[#1c1c1c] border-[#e4e3df] dark:border-[#2e2e2e]'
               }`}
             >
               {/* Front: Question */}
               {!isFlipped ? (
                 <>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#888888] uppercase tracking-wider">Question</span>
-                    <span className="text-[11px] font-mono text-[#888888]">{currentIndex + 1} / {cards.length}</span>
+                    <span className="text-xs font-semibold text-[#888888] dark:text-[#a3a3a3] uppercase tracking-wider">Question</span>
+                    <span className="text-[11px] font-mono text-[#888888] dark:text-[#a3a3a3]">{currentIndex + 1} / {cards.length}</span>
                   </div>
-                  <p className="my-auto text-xl md:text-2xl font-medium text-[#1a1a1a] text-center leading-relaxed">
+                  <p className="my-auto text-lg md:text-xl font-medium text-[#1a1a1a] dark:text-[#f5f5f5] text-center leading-relaxed">
                     {currentCard?.question}
                   </p>
-                  <span className="text-xs text-[#888888] text-center">Click or press Space to reveal answer</span>
+                  <span className="text-xs text-[#888888] dark:text-[#737373] text-center">Click or press Space to reveal answer</span>
                 </>
               ) : (
                 /* Back: Answer */
                 <>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#9a7434] uppercase tracking-wider">Answer</span>
-                    <span className="text-[11px] font-mono text-[#9a7434]">{currentIndex + 1} / {cards.length}</span>
+                    <span className="text-xs font-semibold text-[#2b5747] dark:text-[#34d399] uppercase tracking-wider">Answer</span>
+                    <span className="text-[11px] font-mono text-[#2b5747] dark:text-[#34d399]">{currentIndex + 1} / {cards.length}</span>
                   </div>
-                  <p className="my-auto text-lg md:text-xl font-normal text-[#1a1a1a] text-center leading-relaxed">
+                  <p className="my-auto text-base md:text-lg font-normal text-[#1a1a1a] dark:text-[#f5f5f5] text-center leading-relaxed">
                     {currentCard?.answer}
                   </p>
-                  <span className="text-xs text-[#888888] text-center">Click or press Space to see question</span>
+                  <span className="text-xs text-[#888888] dark:text-[#737373] text-center">Click or press Space to flip back</span>
                 </>
               )}
             </div>
 
-            {/* Navigation Controls */}
-            <div className="mt-8 flex flex-col items-center gap-3">
-              <div className="flex items-center gap-4">
+            {/* Navigation Controls with Shuffle */}
+            <div className="mt-6 flex flex-col items-center gap-2.5">
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => {
@@ -319,13 +330,14 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
                     setCurrentIndex(Math.max(0, currentIndex - 1));
                   }}
                   disabled={currentIndex === 0}
-                  className="size-9 rounded-lg border border-[#e4e3df] bg-white hover:bg-[#f5f5f3] text-[#1a1a1a] flex items-center justify-center disabled:opacity-40 cursor-pointer transition-colors"
+                  className="size-9 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#1a1a1a] dark:text-[#f5f5f5] flex items-center justify-center disabled:opacity-30 cursor-pointer transition-colors shadow-2xs"
                   aria-label="Previous card"
+                  title="Previous card (←)"
                 >
                   <ChevronLeft className="size-4" strokeWidth={1.8} />
                 </button>
 
-                <span className="text-xs font-semibold text-[#5f5f5b] tabular-nums">
+                <span className="text-xs font-semibold text-[#5f5f5b] dark:text-[#a3a3a3] tabular-nums px-2">
                   {currentIndex + 1} of {cards.length}
                 </span>
 
@@ -336,27 +348,39 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
                     setCurrentIndex(Math.min(cards.length - 1, currentIndex + 1));
                   }}
                   disabled={currentIndex === cards.length - 1}
-                  className="size-9 rounded-lg border border-[#e4e3df] bg-white hover:bg-[#f5f5f3] text-[#1a1a1a] flex items-center justify-center disabled:opacity-40 cursor-pointer transition-colors"
+                  className="size-9 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#1a1a1a] dark:text-[#f5f5f5] flex items-center justify-center disabled:opacity-30 cursor-pointer transition-colors shadow-2xs"
                   aria-label="Next card"
+                  title="Next card (→)"
                 >
                   <ChevronRight className="size-4" strokeWidth={1.8} />
                 </button>
 
+                {/* Shuffle Button */}
+                <button
+                  type="button"
+                  onClick={handleShuffle}
+                  className="size-9 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#5f5f5b] dark:text-[#a3a3a3] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5] flex items-center justify-center cursor-pointer transition-colors shadow-2xs ml-1"
+                  title="Shuffle deck"
+                >
+                  <Shuffle className="size-3.5" strokeWidth={1.8} />
+                </button>
+
+                {/* Restart Deck Button */}
                 <button
                   type="button"
                   onClick={() => {
                     setIsFlipped(false);
                     setCurrentIndex(0);
                   }}
-                  className="size-9 rounded-lg border border-[#e4e3df] bg-white hover:bg-[#f5f5f3] text-[#5f5f5b] hover:text-[#1a1a1a] flex items-center justify-center cursor-pointer transition-colors ml-2"
-                  title="Restart deck"
+                  className="size-9 rounded-lg border border-[#e4e3df] dark:border-[#2e2e2e] bg-white dark:bg-[#1c1c1c] hover:bg-[#f5f5f3] dark:hover:bg-[#252525] text-[#5f5f5b] dark:text-[#a3a3a3] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5] flex items-center justify-center cursor-pointer transition-colors shadow-2xs"
+                  title="Restart from first card"
                 >
                   <RotateCcw className="size-3.5" strokeWidth={1.8} />
                 </button>
               </div>
 
-              <span className="text-[11px] text-[#888888] text-center">
-                Space to flip · ← → to navigate between cards
+              <span className="text-[11px] text-[#888888] dark:text-[#737373] text-center">
+                Press Space to reveal answer · ← → to navigate · Click Shuffle to randomize
               </span>
             </div>
           </div>
@@ -365,86 +389,72 @@ export default function FlashcardsTab({ session, user, API_BASE = 'http://localh
 
       {/* Manual Add Flashcard Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl w-full max-w-lg p-6 md:p-8 border border-[#e4e3df] shadow-2xl relative">
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in font-sans-ui">
+          <div className="bg-white dark:bg-[#1c1c1c] rounded-2xl w-full max-w-md p-6 border border-[#e4e3df] dark:border-[#2e2e2e] shadow-2xl relative">
             <button
               type="button"
               onClick={() => setIsAddModalOpen(false)}
-              className="absolute right-6 top-6 text-[#888888] hover:text-[#1a1a1a] transition-colors cursor-pointer p-1"
+              className="absolute right-5 top-5 text-[#888888] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5] transition-colors cursor-pointer p-1"
             >
-              <X className="w-5 h-5" />
+              <X className="size-4" />
             </button>
 
-            <div className="flex items-center gap-2 mb-1">
-              <span className="w-2 h-2 rounded-full bg-[#2b5747]" />
-              <span className="text-xs font-semibold text-[#2b5747] uppercase tracking-wider">{docTitle}</span>
-            </div>
-            <h3 className="text-xl font-semibold text-[#1a1a1a] tracking-tight">
-              Create Flashcard Manually
+            <h3 className="text-base font-semibold text-[#1a1a1a] dark:text-[#f5f5f5] tracking-tight">
+              Add Custom Flashcard
             </h3>
-            <p className="mt-1 text-xs text-[#5f5f5b]">
-              Add a custom study question and answer to this document's deck.
+            <p className="mt-1 text-xs text-[#5f5f5b] dark:text-[#a3a3a3]">
+              Target document: {truncateMiddle(sessionDocs[0] || 'Session', 28)}
             </p>
 
-            <form onSubmit={handleAddCustomCard} className="mt-6 flex flex-col gap-4">
+            <form onSubmit={handleAddCustomCard} className="mt-4 flex flex-col gap-3.5">
               <div>
-                <label className="text-xs font-semibold text-[#1a1a1a] block mb-1.5">
-                  Question / Prompt
+                <label className="text-xs font-semibold text-[#1a1a1a] dark:text-[#f5f5f5] block mb-1">
+                  Question / Concept
                 </label>
                 <textarea
-                  rows={3}
+                  required
+                  rows={2}
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
-                  placeholder="e.g. What is the role of mitochondrial ATP synthase?"
-                  className="w-full px-3.5 py-2.5 bg-[#fafafa] border border-[#e4e3df] rounded-xl text-sm text-[#1a1a1a] focus:outline-none focus:border-[#2b5747] focus:bg-white resize-none"
-                  required
+                  placeholder="e.g. What is the role of ATP synthase in oxidative phosphorylation?"
+                  className="w-full p-2.5 bg-[#fafafa] dark:bg-[#121212] border border-[#e4e3df] dark:border-[#2e2e2e] rounded-lg text-xs text-[#1a1a1a] dark:text-[#f5f5f5] focus:outline-none focus:border-[#2b5747] resize-none"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-[#1a1a1a] block mb-1.5">
-                  Answer / Key Takeaway
+                <label className="text-xs font-semibold text-[#1a1a1a] dark:text-[#f5f5f5] block mb-1">
+                  Answer / Definition
                 </label>
                 <textarea
+                  required
                   rows={3}
                   value={customAnswer}
                   onChange={(e) => setCustomAnswer(e.target.value)}
-                  placeholder="e.g. It utilizes the proton electrochemical gradient to synthesize ATP from ADP and inorganic phosphate."
-                  className="w-full px-3.5 py-2.5 bg-[#fafafa] border border-[#e4e3df] rounded-xl text-sm text-[#1a1a1a] focus:outline-none focus:border-[#2b5747] focus:bg-white resize-none"
-                  required
+                  placeholder="e.g. It synthesizes ATP from ADP and inorganic phosphate driven by proton flux across the inner mitochondrial membrane."
+                  className="w-full p-2.5 bg-[#fafafa] dark:bg-[#121212] border border-[#e4e3df] dark:border-[#2e2e2e] rounded-lg text-xs text-[#1a1a1a] dark:text-[#f5f5f5] focus:outline-none focus:border-[#2b5747] resize-none"
                 />
               </div>
 
-              <div className="mt-4 flex items-center justify-end gap-3">
+              <div className="flex items-center justify-end gap-2.5 mt-2">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-[#5f5f5b] hover:text-[#1a1a1a] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 text-xs font-medium text-[#5f5f5b] dark:text-[#a3a3a3] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5] transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={!customQuestion.trim() || !customAnswer.trim() || isSubmittingCustom}
-                  className="px-5 py-2 text-xs font-semibold bg-[#2b5747] hover:bg-[#234538] text-white rounded-lg transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 shadow-2xs"
+                  disabled={isSubmittingCustom || !customQuestion.trim() || !customAnswer.trim()}
+                  className="px-4 py-1.5 text-xs font-semibold bg-[#2b5747] hover:bg-[#234538] dark:bg-[#2b5747] dark:hover:bg-[#234538] text-white rounded-lg transition-colors cursor-pointer shadow-2xs disabled:opacity-40"
                 >
-                  {isSubmittingCustom ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Add to Deck</span>
-                    </>
-                  )}
+                  {isSubmittingCustom ? 'Saving...' : 'Save Card'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

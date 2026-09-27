@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { Eye, EyeOff, ArrowLeft, Check, AlertCircle, ShieldCheck } from 'lucide-react';
 
-export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'signup' | 'reset' | 'reset-sent'
+const EMAIL_REGEX = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
+
+export default function AuthView({ onLogin, onSignUp, onGoogleAuth }) {
+  const [mode, setMode] = useState('login'); // 'login' | 'signup' | 'reset' | 'reset-sent' | 'confirm-email'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -12,6 +14,22 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Email format validation
+  const isEmailValid = EMAIL_REGEX.test(email.trim());
+  const showEmailError = emailTouched && (!email.trim() || !isEmailValid);
+  const emailErrorText = !email.trim() ? 'Enter your email' : 'Please enter a valid email address (e.g. name@domain.com)';
+
+  // Password attribute validation
+  const passCriteria = {
+    length: password.length >= 8,
+    uppercase: /[A-Z]/.test(password),
+    lowercase: /[a-z]/.test(password),
+    number: /[0-9]/.test(password),
+    special: /[!@#$%^&*(),.?":{}|<>\-_=+~`[\]/\\]/.test(password)
+  };
+  const isPasswordStrong = Object.values(passCriteria).every(Boolean);
+  const showPasswordError = passwordTouched && (!password || (mode === 'signup' && !isPasswordStrong));
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setEmailTouched(true);
@@ -19,7 +37,10 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
     setErrorMsg('');
 
     if (mode === 'reset') {
-      if (!email) return;
+      if (!email.trim() || !isEmailValid) {
+        setErrorMsg('Please enter a valid email address to receive password reset instructions.');
+        return;
+      }
       setIsSubmitting(true);
       setTimeout(() => {
         setIsSubmitting(false);
@@ -28,20 +49,32 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
       return;
     }
 
-    if (!email || !password) return;
+    if (!email.trim() || !password) return;
+
+    if (!isEmailValid) {
+      setErrorMsg('Please provide a valid email address (e.g. name@domain.com).');
+      return;
+    }
+
+    if (mode === 'signup' && !isPasswordStrong) {
+      setErrorMsg('Please ensure your password satisfies all 5 security attributes below.');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
       if (mode === 'login') {
-        const res = await onLogin(email, password);
+        const res = await onLogin(email.trim(), password);
         if (!res.success) {
           setErrorMsg(res.error || 'Email or password is incorrect. Please try again.');
         }
       } else if (mode === 'signup') {
-        const res = await onSignUp(email, password, fullName);
+        const res = await onSignUp(email.trim(), password, fullName);
         if (!res.success) {
           setErrorMsg(res.error || 'Sign up failed.');
-        } else if (res.requires_confirmation) {
+        } else {
+          // Always redirect to confirm-email view to enforce verification
           setMode('confirm-email');
         }
       }
@@ -52,15 +85,18 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
     }
   };
 
-  const showEmailError = emailTouched && !email;
-  const showPasswordError = passwordTouched && !password;
-
   return (
     <div className="min-h-screen w-full bg-white flex flex-col lg:flex-row font-sans">
       {/* Left Column: Hero Showcase */}
       <div className="hidden lg:flex flex-col justify-between w-1/2 p-12 lg:p-16 border-r border-[#e4e3df] bg-white select-none">
         {/* Brand Header */}
-        <div>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/app-icon-1x.png"
+            srcSet="/app-icon-1x.png 1x, /app-icon-2x.png 2x"
+            alt="Sensei"
+            className="size-7 rounded-lg object-contain shadow-2xs border border-[#e4e3df]/60"
+          />
           <span className="text-lg font-semibold text-[#1a1a1a] tracking-tight">Sensei</span>
         </div>
 
@@ -83,7 +119,13 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
       {/* Right Column: Dynamic Form Container */}
       <div className="flex-1 flex flex-col justify-center items-center p-6 md:p-12 bg-[#fafafa]">
         {/* Mobile Brand Title */}
-        <div className="lg:hidden mb-8 text-center">
+        <div className="lg:hidden mb-8 flex items-center justify-center gap-2.5">
+          <img
+            src="/app-icon-1x.png"
+            srcSet="/app-icon-1x.png 1x, /app-icon-2x.png 2x"
+            alt="Sensei"
+            className="size-7 rounded-lg object-contain shadow-2xs border border-[#e4e3df]/60"
+          />
           <span className="text-xl font-semibold text-[#1a1a1a]">Sensei</span>
         </div>
 
@@ -278,7 +320,7 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
                     }`}
                   />
                   {showEmailError && (
-                    <p className="mt-1 text-xs text-[#b91c1c]">Enter your email</p>
+                    <p className="mt-1 text-xs text-[#b91c1c]">{emailErrorText}</p>
                   )}
                 </div>
 
@@ -322,15 +364,49 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
                     </button>
                   </div>
                   {showPasswordError && (
-                    <p className="mt-1 text-xs text-[#b91c1c]">Enter your password</p>
+                    <p className="mt-1 text-xs text-[#b91c1c]">
+                      {mode === 'signup' ? 'Password must satisfy all security requirements below' : 'Enter your password'}
+                    </p>
+                  )}
+
+                  {/* Strong Password Criteria Checklist (Sign Up Mode) */}
+                  {mode === 'signup' && (
+                    <div className="mt-2.5 p-3 rounded-lg bg-[#f5f5f3] border border-[#e4e3df] text-[11px] space-y-1.5">
+                      <div className="font-semibold text-[#1a1a1a] flex items-center gap-1.5 mb-1 text-xs">
+                        <ShieldCheck className="size-3.5 text-[#2b5747]" />
+                        <span>Password Requirements:</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[#5f5f5b]">
+                        <span className={`flex items-center gap-1.5 ${passCriteria.length ? 'text-[#2b5747] font-semibold' : ''}`}>
+                          <span className={`size-3.5 rounded-full flex items-center justify-center text-[9px] ${passCriteria.length ? 'bg-[#2b5747] text-white' : 'bg-[#e4e3df] text-[#888888]'}`}>✓</span>
+                          <span>At least 8 characters</span>
+                        </span>
+                        <span className={`flex items-center gap-1.5 ${passCriteria.uppercase ? 'text-[#2b5747] font-semibold' : ''}`}>
+                          <span className={`size-3.5 rounded-full flex items-center justify-center text-[9px] ${passCriteria.uppercase ? 'bg-[#2b5747] text-white' : 'bg-[#e4e3df] text-[#888888]'}`}>✓</span>
+                          <span>1 uppercase letter (A-Z)</span>
+                        </span>
+                        <span className={`flex items-center gap-1.5 ${passCriteria.lowercase ? 'text-[#2b5747] font-semibold' : ''}`}>
+                          <span className={`size-3.5 rounded-full flex items-center justify-center text-[9px] ${passCriteria.lowercase ? 'bg-[#2b5747] text-white' : 'bg-[#e4e3df] text-[#888888]'}`}>✓</span>
+                          <span>1 lowercase letter (a-z)</span>
+                        </span>
+                        <span className={`flex items-center gap-1.5 ${passCriteria.number ? 'text-[#2b5747] font-semibold' : ''}`}>
+                          <span className={`size-3.5 rounded-full flex items-center justify-center text-[9px] ${passCriteria.number ? 'bg-[#2b5747] text-white' : 'bg-[#e4e3df] text-[#888888]'}`}>✓</span>
+                          <span>1 numeric digit (0-9)</span>
+                        </span>
+                        <span className={`flex items-center gap-1.5 ${passCriteria.special ? 'text-[#2b5747] font-semibold' : ''} sm:col-span-2`}>
+                          <span className={`size-3.5 rounded-full flex items-center justify-center text-[9px] ${passCriteria.special ? 'bg-[#2b5747] text-white' : 'bg-[#e4e3df] text-[#888888]'}`}>✓</span>
+                          <span>1 special symbol (!@#$%^&*...)</span>
+                        </span>
+                      </div>
+                    </div>
                   )}
                 </div>
 
                 {/* Submit Button */}
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="w-full h-11 bg-[#2b5747] hover:bg-[#234538] text-white rounded-lg text-sm font-medium transition-colors cursor-pointer mt-2 flex items-center justify-center"
+                  disabled={isSubmitting || (mode === 'signup' && (!isEmailValid || !isPasswordStrong))}
+                  className="w-full h-11 bg-[#2b5747] hover:bg-[#234538] text-white rounded-lg text-sm font-medium transition-colors cursor-pointer mt-2 flex items-center justify-center disabled:opacity-50"
                 >
                   {isSubmitting 
                     ? 'Processing...' 
@@ -340,7 +416,7 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
                 </button>
               </form>
 
-              {/* Mode Switcher & Guest Option */}
+              {/* Mode Switcher */}
               <div className="flex flex-col items-center gap-3 text-xs text-[#5f5f5b]">
                 {mode === 'login' ? (
                   <span>
@@ -371,16 +447,6 @@ export default function AuthView({ onLogin, onSignUp, onGoogleAuth, onGuestMode 
                     </button>
                   </span>
                 )}
-
-                <div className="pt-2 border-t border-[#e4e3df] w-full text-center">
-                  <button
-                    type="button"
-                    onClick={onGuestMode}
-                    className="text-[#5f5f5b] hover:text-[#1a1a1a] font-medium transition-colors cursor-pointer"
-                  >
-                    Continue as Guest →
-                  </button>
-                </div>
               </div>
             </>
           )}

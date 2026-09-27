@@ -22,7 +22,7 @@ class FallbackLLM(Runnable[Any, Any]):
     falls back to qwen/qwen3.8-27b:free or alternative free OpenRouter models if rate 
     limits or quota errors occur.
     """
-    def __init__(self, temperature: float = 0.2, max_tokens: int = 1536):
+    def __init__(self, temperature: float = 0.2, max_tokens: int = 4096):
         super().__init__()
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -76,5 +76,5 @@ class FallbackLLM(Runnable[Any, Any]):
         return self._get_llm_instance(PREFERRED_MODELS[0]).with_structured_output(schema)
 
 
-def get_llm(temperature: float = 0.2, max_tokens: int = 1536) -> FallbackLLM:
+def get_llm(temperature: float = 0.2, max_tokens: int = 4096) -> FallbackLLM:
     return FallbackLLM(temperature=temperature, max_tokens=max_tokens)

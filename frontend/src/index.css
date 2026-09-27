@@ -1,33 +1,79 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Merriweather:ital,wght@0,300;0,400;0,700;1,300;1,400&family=Outfit:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   --bg-primary: #fafafa;
   --bg-secondary: #ffffff;
-  --bg-surface: #ffffff;
+  --bg-surface: #f5f5f3;
   --bg-card: #ffffff;
+  --bg-hover: #ebebea;
 
   --border-color: #e4e3df;
+  --border-subtle: #eeede9;
   --border-focus: #2b5747;
 
   --accent-teal: #2b5747;
+  --accent-teal-hover: #234538;
+  --accent-teal-subtle: #e8efeb;
 
   --text-primary: #1a1a1a;
   --text-secondary: #5f5f5b;
   --text-muted: #888888;
 
+  --font-scale: 1;
+
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-reading: 'Merriweather', Georgia, serif;
-  --font-serif: 'Merriweather', Georgia, serif;
+}
+
+/* Pure Inverted Neutral Dark Mode (No blue or purple gradients/tints) */
+.dark,
+[data-theme="dark"] {
+  --bg-primary: #121212;
+  --bg-secondary: #1a1a1a;
+  --bg-surface: #222222;
+  --bg-card: #1a1a1a;
+  --bg-hover: #2a2a2a;
+
+  --border-color: #2e2e2e;
+  --border-subtle: #242424;
+  --border-focus: #34d399;
+
+  --accent-teal: #10b981;
+  --accent-teal-hover: #059669;
+  --accent-teal-subtle: #142920;
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
+  --text-muted: #737373;
+}
+
+/* Dynamic Font Sizing Scale */
+[data-font-size="small"] {
+  --font-scale: 0.9;
+  font-size: 14px;
+}
+
+[data-font-size="medium"] {
+  --font-scale: 1;
+  font-size: 16px;
+}
+
+[data-font-size="large"] {
+  --font-scale: 1.12;
+  font-size: 18px;
 }
 
 body {
-  background-color: #fafafa;
-  color: #1a1a1a;
-  font-family: 'Merriweather', Georgia, serif;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-reading);
   min-height: 100vh;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .font-reading {
@@ -38,91 +84,6 @@ body {
   font-family: var(--font-sans);
 }
 
-/* Scholastic Card & Panel Styling */
-.academic-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  backdrop-filter: blur(12px);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.academic-card:hover {
-  border-color: rgba(20, 184, 166, 0.3);
-}
-
-.academic-panel {
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-}
-
-/* Clean Form Controls */
-.academic-input {
-  width: 100%;
-  background: rgba(15, 23, 42, 0.8);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  padding: 10px 14px;
-  color: var(--text-primary);
-  font-size: 0.875rem;
-  outline: none;
-  transition: all 0.2s ease;
-}
-
-.academic-input:focus {
-  border-color: var(--accent-teal);
-  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.15);
-}
-
-/* Clean Buttons */
-.btn-academic-primary {
-  background-color: var(--accent-teal);
-  color: #ffffff;
-  font-weight: 500;
-  border: none;
-  padding: 8px 16px;
-  border-radius: 8px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.875rem;
-  transition: all 0.15s ease;
-  box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25);
-}
-
-.btn-academic-primary:hover {
-  background-color: #0f766e;
-  transform: translateY(-1px);
-}
-
-.btn-academic-primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn-academic-secondary {
-  background-color: rgba(255, 255, 255, 0.04);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  padding: 8px 14px;
-  border-radius: 8px;
-  font-weight: 500;
-  font-size: 0.875rem;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: all 0.15s ease;
-}
-
-.btn-academic-secondary:hover {
-  background-color: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.2);
-}
-
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 5px;
@@ -130,39 +91,32 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.5);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: #d4d4d0;
   border-radius: 3px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+.dark ::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
 }
 
-/* Academic Badges & Chips */
-.academic-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 0.75rem;
-  font-weight: 500;
-  background: rgba(13, 148, 136, 0.15);
-  border: 1px solid rgba(13, 148, 136, 0.3);
-  color: #2dd4bf;
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a8a2;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #555555;
 }
 
 /* Simple Animations */
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(3px);
   }
-
   to {
     opacity: 1;
     transform: translateY(0);
@@ -170,5 +124,5 @@ body {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

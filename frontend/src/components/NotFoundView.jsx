@@ -4,7 +4,13 @@ export default function NotFoundView({ onGoHome }) {
   return (
     <div className="min-h-screen w-full bg-[#fafafa] flex flex-col p-8 md:p-12 font-sans select-none">
       {/* Brand Header */}
-      <div>
+      <div className="flex items-center gap-2.5">
+        <img
+          src="/app-icon-1x.png"
+          srcSet="/app-icon-1x.png 1x, /app-icon-2x.png 2x"
+          alt="Sensei"
+          className="size-7 rounded-lg object-contain shadow-2xs border border-[#e4e3df]/60"
+        />
         <span className="text-lg font-semibold text-[#1a1a1a] tracking-tight">Sensei</span>
       </div>
 

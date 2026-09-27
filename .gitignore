@@ -13,5 +13,15 @@ wheels/
 # Local Chroma database
 chroma_db/
 
+# Local JSON Datastore
+backend/store.json
+
 # Tooling and logs
 .playwright-mcp/
+
+# Temporary / Scratch files
+addition.txt
+temp.txt
+
+# Dynamic user uploads in docs
+docs/*-*/

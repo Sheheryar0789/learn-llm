@@ -113,7 +113,7 @@ class SupabaseManager:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def sign_in_with_google(self, redirect_to: str = "http://localhost:8501") -> Dict[str, Any]:
+    def sign_in_with_google(self, redirect_to: str = "http://localhost:5173") -> Dict[str, Any]:
         if not self.is_configured():
             return {"success": False, "error": "Supabase is not configured."}
         try:
@@ -136,12 +136,15 @@ class SupabaseManager:
             res = self.client.auth.exchange_code_for_session({"auth_code": auth_code})
             if res and hasattr(res, "user") and res.user:
                 user_metadata = getattr(res.user, "user_metadata", {}) or {}
+                full_name = user_metadata.get("full_name") or user_metadata.get("name") or res.user.email.split("@")[0].capitalize()
+                avatar_url = user_metadata.get("avatar_url") or user_metadata.get("picture") or ""
                 return {
                     "success": True,
                     "user": {
                         "id": res.user.id,
                         "email": res.user.email,
-                        "full_name": user_metadata.get("full_name", res.user.email.split("@")[0])
+                        "full_name": full_name,
+                        "avatar_url": avatar_url
                     },
                     "session": getattr(res, "session", None)
                 }

@@ -91,10 +91,12 @@ class Ingestor:
         return [Document(page_content=text, metadata={"source": url})]
 
     @staticmethod
-    def delete_document_chunks(source_name: str, user_id: str = "guest", persist_directory: str = "./chroma_db"):
+    def delete_document_chunks(source_name: str, user_id: str, persist_directory: str = "./chroma_db"):
         """
         Deletes any previously stored chunks for a specific document & user to prevent stale/duplicate vectors.
         """
+        if not user_id or user_id.strip() == "guest":
+            raise ValueError("user_id is required and cannot be guest.")
         try:
             vector_store = Chroma(
                 persist_directory=persist_directory,
@@ -111,7 +113,10 @@ class Ingestor:
             print(f"[Ingestor] Notice during chunk deletion check: {e}")
 
     @staticmethod
-    def chunk_and_store(documents: List[Document], source_name: str, user_id: str = "guest", persist_directory: str = "./chroma_db"):
+    def chunk_and_store(documents: List[Document], source_name: str, user_id: str, persist_directory: str = "./chroma_db"):
+        if not user_id or user_id.strip() == "guest":
+            raise ValueError("user_id is required and cannot be guest.")
+
         # Purge existing chunks for this user & source first
         Ingestor.delete_document_chunks(source_name, user_id=user_id, persist_directory=persist_directory)
 

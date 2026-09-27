@@ -1,115 +1,263 @@
-# Learning Tutor — RAG + LangGraph Study Assistant
+# Sensei (LearnLLM) — AI Study Assistant & Personal Tutor
 
-A personal learning assistant built to practice **LangChain** and **RAG** (Retrieval-Augmented Generation). Upload one or more PDFs (with YouTube transcript support in progress), and get auto-generated study notes, on-demand flashcards, and a tutor agent that answers questions grounded strictly in your study material — citing sources and pages, and refusing to hallucinate answers the material doesn't contain.
+<div align="center">
+  <img src="frontend/public/app-icon-2x.png" width="96" height="96" alt="Sensei App Icon" style="border-radius: 20px;" />
+  <br />
+  <p><strong>A production-ready, full-stack academic study assistant powered by LangGraph, FastAPI, ChromaDB, and React.</strong></p>
+  <p>Transform textbooks, lecture slides, papers, and transcripts into exhaustive study guides, adaptive tutoring sessions, interactive flashcards, and practice quizzes.</p>
+</div>
 
-## Features
+---
 
-- **Document ingestion** — PDF parsing via `PyMuPDFLoader`, with token-aware chunking matched to the embedding model's context limit
-- **Local embeddings** — `sentence-transformers/all-MiniLM-L6-v2` via HuggingFace, run on CPU, no external embedding API required
-- **Persistent vector store** — Chroma, with deterministic chunk IDs to avoid duplicate re-ingestion, and a per-document check so re-selecting an already-ingested PDF skips re-processing entirely
-- **Multi-document sessions** — upload or select several PDFs at once and query across all of them in a single session, using Chroma's `$in` metadata filter
-- **Metadata-scoped retrieval** — every chunk tagged with its source document, so retrieval, summarization, and flashcard generation can all be scoped per-document even when multiple PDFs share one vector store
-- **MMR search** — Maximal Marginal Relevance retrieval to reduce redundant, near-duplicate context chunks
-- **Multi-session support** — start a new session with new documents (`/new` command), or reconnect to previously ingested documents without re-processing them
-- **LangGraph-based tutor agent** — a two-node graph (`retrieve` → `generate`) with conversation memory via `MemorySaver`, keyed by a per-session `thread_id`
-- **Streaming responses** — token-by-token output in the Streamlit chat UI via `app.stream(..., stream_mode="messages")`
-- **Summarizer agent** — map-reduce style summarization producing structured, learning-focused study notes per document, generated automatically when a session starts
-- **Flashcard agent** — structured Q&A flashcards (Pydantic schema + `with_structured_output`) generated on-demand per document, built from that document's summary rather than reprocessing raw chunks
-- **Tabbed Streamlit frontend** — separate tabs for Summary, Ask the Tutor, and Flashcards; supports uploading multiple PDFs or selecting from previously ingested ones
+## 🌟 Overview
 
-## Architecture
+**Sensei** is an end-to-end AI study assistant designed for students, researchers, and lifelong learners. Instead of generic conversational chat, Sensei focuses on **strict academic grounding**, **multi-document synthesis**, and **pedagogical retention**.
+
+Upload one or more PDFs, PowerPoint slide decks (`.pptx`), Word documents (`.docx`), plain text files, or YouTube video URLs. Sensei automatically extracts and indexes the content, generates master study notes, creates interactive flashcard decks and practice tests, and provides an adaptive tutor agent with page-level citations and configurable teaching personalities.
+
+---
+
+## ✨ Key Features
+
+### 📚 Multi-Format Document Ingestion
+- **Formats Supported**: PDF (`PyMuPDF`), PowerPoint presentations (`python-pptx`), Word documents (`python-docx`), TXT, Markdown, CSV, and YouTube video transcripts (`youtube-transcript-api`).
+- **Token-Aware Chunking**: Uses `RecursiveCharacterTextSplitter` matched to embedding context limits with metadata preservation (source file, slide number, page number, user ID).
+- **Local Embeddings**: Runs `sentence-transformers/all-MiniLM-L6-v2` locally on CPU via HuggingFace for zero external embedding costs and complete privacy.
+- **Deterministic Chroma Vector Store**: Deduplicates chunks by hash and scopes every query strictly to the authenticated user and session documents.
+
+### 🤖 Grounded Adaptive Tutor Agent
+- **LangGraph State Machine**: Two-node architecture (`retrieve` → `generate`) with conversation state management via `MemorySaver`.
+- **Direct, High-Yield Answers First**: Responds with grounded explanations immediately, avoiding conversational preamble or fluff.
+- **Configurable AI Personas**:
+  - **Direct**: Punchy, factual, and focused on key facts.
+  - **Teacher**: Explains complex concepts with real-world analogies, mechanisms, and structured breakdowns.
+  - **Socratic**: Guides students through analytical hints and targeted follow-up questions.
+- **Grounding Scope & Web-Augmented Search**:
+  - **Strict Document Only**: Answers derived exclusively from uploaded material with explicit notice if information is not covered.
+  - **Hybrid / Web-Augmented**: Seamlessly triggers external search (DuckDuckGo Lite & Wikipedia fallback) when context is missing, while prioritizing the primary text.
+- **Clean Academic Citations**: Displays source document names and page numbers (e.g., `[ch2.pptx, p. 4]`), strictly omitting noisy external hyperlinks.
+- **Complete Output Guarantee**: High token limits (`max_tokens=4096`) ensure long, comprehensive explanations and notes never abruptly stop mid-sentence.
+
+### 📝 Map-Reduce Master Summarizer
+- **Two-Phase Synthesis**: Batches chunks in parallel (`ThreadPoolExecutor`) during the *Map* phase, then synthesizes an exhaustive, cohesive master study guide during the *Reduce* phase.
+- **Summary Styles**:
+  - **Detailed**: Executive overview, analytical breakdown by concept, technical formulas, and key terminology.
+  - **Concise**: High-yield exam cheat sheet with bulleted takeaways and core definitions.
+- **Initial Q&A Overview**: When starting a study session, the entire study summary is displayed first before questions begin.
+
+### 🗂️ Interactive AI Flashcards & Practice Quizzes
+- **Structured Flashcards**: Pydantic schema validation generates clean Question & Answer flashcard decks (presets for 10, 15, or 20 cards) with 3D flip card UI and review progress tracking.
+- **Practice Assessment Maker**: Generates multi-question multiple-choice quizzes with adjustable difficulty (Easy, Medium, Hard) and question counts (10, 15, 20), featuring instant scoring, explanations, and celebratory particle animations.
+
+### 📁 Session & Folder Organization System
+- **Folder Management**: Organize study sessions into custom folders (or the default folder).
+- **Session Operations**: Seamlessly create, rename, delete, and transfer sessions across folders.
+- **Cascade Deletion**: Safely purges sessions and vectors when a parent folder or document is deleted.
+- **Smart Truncation**: Automatically applies `truncateMiddle` to long document titles (e.g., `Organic_Chemi...Final.pdf`) to keep the interface pristine.
+
+### 🔐 Security & Dual-Storage Architecture
+- **Supabase Cloud Persistence**: Built-in support for Supabase Auth (Email + Google OAuth), Postgres tables, and Document Storage.
+- **Zero-Config Local DataStore Fallback**: Features an atomic, local JSON data store (`backend/data_store.py`) enabling 100% offline functionality without external database credentials.
+- **Multi-Tenant Data Isolation**: Strict user ID checks on all vector queries, document chunks, folders, chat sessions, and metrics.
+- **Authentication Guardrails**: Comprehensive email regex validation and 5-attribute password complexity enforcement (uppercase, lowercase, number, special character, 8+ characters).
+
+### 🎨 Reading Ergonomics & Modern Interface
+- **Theme Modes**: Light, System, and Dark mode using pure inverse neutral color palettes.
+- **Responsive Typography**: Font size toggles (Small, Medium, Large) paired with Google Fonts (Outfit, Inter, and serif reading fonts).
+- **Profile Customization**: Custom display names and avatar image uploads (strictly omitting raw email text from profile views).
+- **High-Resolution Branding**: Includes official Sensei app icons (`@1x`, `@2x`), SVG icons, and browser favicons.
+
+---
+
+## 🏛️ System Architecture
 
 ```
-Upload or select PDF(s)
-        │
-   Ingestor  →  chunks + metadata (source_file) → Chroma vector store
-        │
-   Retriever  (MMR search, filtered by source_file via $in for multi-doc)
-        │
-   Orchestrator
-        │
-   ┌────┴─────────────┬──────────────────┐
-   │                   │                  │
-LangGraph (chat)   Summarizer         FlashcardMaker
-retrieve → generate  (map-reduce,     (structured output,
-   │                  per document)    built from summary)
-Tutor (LLM + prompt)      │                  │
-   │                      │                  │
-   └──────────┬───────────┴──────────────────┘
-              │
-   Streamlit tabs: Summary | Ask the Tutor | Flashcards
+                                  USER INTERFACE
+             ┌─────────────────────────────────────────────────────────┐
+             │       React 19 + Vite + Tailwind CSS / Vanilla CSS      │
+             │   (Dashboard, Sessions, Workspace, Flashcards, Quiz)    │
+             └────────────────────────────┬────────────────────────────┘
+                                          │ HTTP / REST
+                                          ▼
+                                   FASTAPI BACKEND
+             ┌─────────────────────────────────────────────────────────┐
+             │  • Auth & User Isolation      • Sessions & Folders API  │
+             │  • Document Ingestion         • Flashcards & Quiz Engine│
+             │  • Map-Reduce Summarizer      • Web Search Fallback     │
+             └──────┬─────────────────────┬─────────────────────┬──────┘
+                    │                     │                     │
+                    ▼                     ▼                     ▼
+             LANGGRAPH RAG          DATA PERSISTENCE      VECTOR STORE
+        ┌──────────────────────┐  ┌──────────────────┐  ┌─────────────┐
+        │  [Retrieve Node]     │  │  Supabase Cloud  │  │  ChromaDB   │
+        │         │            │  │        OR        │  │ (MiniLM-L6) │
+        │         ▼            │  │ Local DataStore  │  │ User Scoped │
+        │  [Generate Node]     │  │  (store.json)    │  └─────────────┘
+        │   (Gemini / Qwen)    │  └──────────────────┘
+        └──────────────────────┘
 ```
 
-Chat is the only capability wired into the LangGraph state machine — it's the only one that needs multi-turn memory. Summarization and flashcard generation are one-shot requests, called directly as `Orchestrator` methods, bypassing the graph entirely.
+---
 
-## Project structure
+## 📁 Repository Structure
 
 ```
 learnLLM/
-├── main.py                   # Streamlit frontend (tabs, upload/select, chat, flashcards)
-├── docs/                     # Uploaded source documents
-├── chroma_db/                # Persisted vector store
-└── backend/
-    ├── __init__.py
-    ├── shared_resource.py    # Shared tokenizer, splitter, embedding model (loaded once)
-    ├── ingestor.py            # Loading, chunking, embedding, storing documents
-    ├── retriever.py           # Per-document(s) retriever with MMR + metadata filtering
-    ├── tutor.py                # LLM + prompt template + context formatting
-    ├── summarizer.py           # Map-reduce summarizer producing study notes
-    ├── flashcard_maker.py      # Pydantic schema + structured-output flashcard generator
-    └── orchestrator.py         # LangGraph wiring (chat) + direct methods (summarize, flashcards)
+├── backend/
+│   ├── app.py                # FastAPI REST API endpoints & server logic
+│   ├── orchestrator.py       # LangGraph RAG graph & session orchestration
+│   ├── tutor.py              # Sensei tutor agent (prompts, grounding, personas)
+│   ├── summarizer.py         # Map-reduce parallel document summarizer
+│   ├── flashcard_maker.py    # Structured-output flashcard generator
+│   ├── retriever.py          # Chroma MMR retriever with metadata filtering
+│   ├── ingestor.py           # Multi-format document parser (PDF, PPTX, DOCX, TXT)
+│   ├── shared_resource.py    # Shared tokenizer, splitter, and embedding model
+│   ├── llm_factory.py        # LLM factory with automatic model fallback
+│   ├── web_search.py         # DuckDuckGo Lite & Wikipedia fallback search
+│   ├── db.py                 # Unified database abstraction
+│   ├── data_store.py         # Local JSON datastore with user isolation
+│   └── supabase_client.py    # Supabase authentication, database & storage client
+├── frontend/
+│   ├── public/               # Favicons, web manifest, and app icons (@1x, @2x)
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── UnifiedWorkspace.jsx # Single-session workspace (Summary, Chat, Quiz, Cards)
+│   │   │   ├── SummaryView.jsx      # Reading-friendly study guide viewer
+│   │   │   ├── QuizTab.jsx          # Interactive multiple-choice assessment
+│   │   │   ├── FlashcardsTab.jsx    # 3D interactive flip-card study deck
+│   │   │   ├── SessionsView.jsx     # Folder & session explorer
+│   │   │   ├── DashboardView.jsx    # Study metrics and activity overview
+│   │   │   ├── SettingsView.jsx     # Theme, AI mode, typography, and profile settings
+│   │   │   ├── Sidebar.jsx          # Left-rail navigation with brand header
+│   │   │   ├── AuthView.jsx         # Full-screen landing & authentication view
+│   │   │   └── AuthModal.jsx        # Quick sign-in modal
+│   │   ├── utils/
+│   │   │   ├── supabase.js          # Supabase JS SDK client
+│   │   │   └── formatters.js        # Text truncation & date helpers
+│   │   ├── App.jsx                  # Main application state & routing controller
+│   │   └── index.css                # Custom theme variables and typography
+│   ├── package.json
+│   └── vite.config.js
+├── docs/
+│   ├── rag_evaluation_matrix.md     # RAG benchmarking metrics and evaluation report
+│   └── rag_evaluation_matrix.docx   # Word document version of evaluation matrix
+├── scripts/
+│   └── evaluate_rag.py       # Automated RAG benchmarking evaluation script
+├── supabase/
+│   └── schema.sql            # Postgres database tables, policies, and storage setup
+├── main.py                   # Legacy Streamlit prototype interface
+├── requirements.txt          # Python dependencies
+└── README.md                 # Project documentation
 ```
 
-## Tech stack
+---
 
-| Layer | Tool |
-|---|---|
-| Orchestration | LangGraph |
-| LLM | via OpenRouter (`langchain-openrouter`) |
-| Embeddings | HuggingFace `all-MiniLM-L6-v2` |
-| Vector store | Chroma |
-| Document loading | `PyMuPDFLoader`, `youtube-transcript-api` |
-| Structured output | Pydantic + `with_structured_output` |
-| Frontend | Streamlit |
+## 🚀 Getting Started
 
-## Setup
+### Prerequisites
+- **Python**: Version 3.10, 3.11, or 3.12
+- **Node.js**: Version 18.x or higher (with `npm`)
+- **OpenRouter API Key** (or Gemini / OpenAI key)
 
+### 1. Clone the Repository
 ```bash
-pip install langchain langgraph langchain-community langchain-huggingface \
-            langchain-chroma langchain-openrouter transformers \
-            youtube-transcript-api streamlit pymupdf pydantic
+git clone https://github.com/Sheheryar0789/learn-llm.git
+cd learn-llm
 ```
 
-Set your OpenRouter API key as an environment variable (or however `ChatOpenRouter` expects it in your setup).
+### 2. Backend Setup
+```bash
+# Create and activate a Python virtual environment
+python -m venv .venv
 
-## Running
+# Windows
+.venv\Scripts\activate
+# macOS/Linux
+source .venv/bin/activate
 
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 3. Environment Configuration
+Create a `.env` file in the project root:
+```env
+# Primary LLM API (OpenRouter)
+OPENROUTER_API_KEY=your_openrouter_api_key_here
+
+# Optional: Supabase Cloud Configuration (falls back to local data store if omitted)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your_supabase_anon_key_here
+```
+
+### 4. Frontend Setup
+```bash
+cd frontend
+npm install
+cd ..
+```
+
+---
+
+## 🏃 Running the Application
+
+### Option A: Run Full-Stack Sensei (FastAPI + React) — Recommended
+
+Start the **FastAPI Backend**:
+```bash
+# From project root with .venv activated
+uvicorn backend.app:app --host 127.0.0.1 --port 8000 --reload
+```
+
+In a separate terminal, start the **React Frontend**:
+```bash
+cd frontend
+npm run dev
+```
+
+Open your browser and navigate to:
+👉 **`http://localhost:5173`**
+
+### Option B: Run Legacy Streamlit Prototype
 ```bash
 streamlit run main.py
 ```
 
-Then, in the browser:
-1. Choose **Upload a new PDF** (one or more files) or **Use an existing document** (multi-select across previously ingested PDFs)
-2. Documents are summarized automatically on session start — view notes in the **Summary** tab
-3. Ask questions in the **Ask the Tutor** tab — answers stream in, grounded in retrieved context across all selected documents, with source/page citations
-4. Generate flashcards per document on-demand in the **Flashcards** tab
-5. Type `/new` in the chat at any time to end the session and start over with different documents
+---
 
-## Known limitations / in progress
+## 📊 RAG Benchmarking & Evaluation
 
-- YouTube ingestion (`ingest_youtube`) is implemented in the ingestor but not yet wired into the Streamlit UI
-- No graceful handling of provider rate limits yet (e.g. OpenRouter free-tier daily limits) — errors currently surface as raw tracebacks in some flows
-- Retrieval always uses a fixed `k=5` MMR search regardless of how many documents are selected; no per-document scaling yet
-- No hybrid (vector + keyword/BM25) search yet
-- No automated evaluation of answer faithfulness/groundedness
-- Eager summarization at session start can be slow for multiple/large documents (sequential, not parallelized)
+Sensei includes a dedicated RAG evaluation suite located in [`scripts/evaluate_rag.py`](file:///d:/Dev/learnLLM/scripts/evaluate_rag.py).
 
-## Roadmap
+The matrix evaluates retrieval fidelity across:
+- **Chunking Sizes & Overlaps**: 250 tokens / 30 overlap vs 500 tokens / 50 overlap.
+- **Retrieval Top-K & Methods**: MMR vs Similarity across 3, 5, and 7 context chunks.
+- **RAG Metrics**: Context Precision, Context Recall, Answer Faithfulness, and Answer Relevance.
 
-- [ ] Wire YouTube ingestion into the frontend
-- [ ] Catch and surface provider rate-limit errors as friendly messages (summarize, flashcards, and chat streaming)
-- [ ] Scale retrieval `k` with the number of selected documents
-- [ ] Add hybrid retrieval (`EnsembleRetriever`: BM25 + vector)
-- [ ] Parallelize `summarize_all()` across documents
-- [ ] Add a router/orchestrator node to dispatch between Tutor, Summarizer, and Flashcard agents automatically based on user intent
-- [ ] Add basic RAG evaluation (e.g. RAGAS or a simple faithfulness check)
+The complete evaluation report is available in both Markdown ([`docs/rag_evaluation_matrix.md`](file:///d:/Dev/learnLLM/docs/rag_evaluation_matrix.md)) and Word format ([`docs/rag_evaluation_matrix.docx`](file:///d:/Dev/learnLLM/docs/rag_evaluation_matrix.docx)).
+
+---
+
+## 🔌 Core API Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/health` | `GET` | Health check & model connection status |
+| `/api/auth/signup` | `POST` | Register with email validation & password strength rules |
+| `/api/auth/login` | `POST` | Authenticate user with token generation |
+| `/api/upload` | `POST` | Upload and ingest multi-format documents into a session |
+| `/api/chat` | `POST` | Query tutor agent with personality & search scope |
+| `/api/chat/history` | `GET` | Retrieve session conversation history |
+| `/api/flashcards/generate` | `POST` | Generate structured Q&A flashcards |
+| `/api/quiz/generate` | `POST` | Generate multiple-choice assessment test |
+| `/api/sessions` | `GET`, `POST` | List and create study sessions |
+| `/api/sessions/{id}` | `GET`, `PUT`, `DELETE` | Retrieve, move/rename, or delete a session |
+| `/api/folders` | `GET`, `POST` | List and create document folders |
+| `/api/folders/{id}` | `DELETE` | Cascade delete folder and contained sessions |
+| `/api/metrics` | `GET` | Retrieve study metrics (cards reviewed, quizzes taken) |
+
+---
+
+## 🛡️ License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.

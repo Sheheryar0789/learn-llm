@@ -23,7 +23,7 @@ export default function HomeView({
   onTabChange,
   customTitles = {}
 }) {
-  const userName = user?.full_name?.split(' ')[0] || (user?.email ? user.email.split('@')[0] : 'Guest');
+  const userName = user?.full_name?.split(' ')[0] || (user?.email ? user.email.split('@')[0] : 'Student');
   
   // Modals state
   const [deleteConfirmDoc, setDeleteConfirmDoc] = useState(null);
