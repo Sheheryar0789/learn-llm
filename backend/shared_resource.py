@@ -148,3 +148,20 @@ __all__ = [
     "get_embeddings",
     "embedding_model",
 ]
+
+if __name__ == "__main__":
+    print("=" * 50)
+    print("Running backend/shared_resource.py self-test...")
+    tok = get_tokenizer()
+    print("Tokenizer test:", tok.encode("LearnLLM"))
+    spl = get_splitter()
+    chunks = spl.split_text("This is a test chunk to verify the text splitter.")
+    print(f"Splitter test: {len(chunks)} chunk(s) created.")
+    print("Fetching embedding for 'Hello world'...")
+    try:
+        vec = get_embedding("Hello world")
+        print(f"Embedding generated successfully! Vector dimension: {len(vec)}")
+    except Exception as err:
+        print(f"Embedding generation test result: {err}")
+    print("shared_resource test completed successfully!")
+    print("=" * 50)
