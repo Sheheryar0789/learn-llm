@@ -28,14 +28,18 @@ class FallbackLLM(Runnable[Any, Any]):
         self.max_tokens = max_tokens
 
     def _get_llm_instance(self, model_name: str) -> ChatOpenRouter:
+        key = os.getenv("OPENROUTER_API_KEY", "").strip() or "missing_openrouter_api_key"
         return ChatOpenRouter(
             model=model_name,
             temperature=self.temperature,
-            max_tokens=self.max_tokens
+            max_tokens=self.max_tokens,
+            api_key=key
         )
 
     def invoke(self, input: Any, config: Optional[RunnableConfig] = None, **kwargs) -> Any:
         """Invokes the model, falling back through PREFERRED_MODELS if an error occurs."""
+        if not os.getenv("OPENROUTER_API_KEY", "").strip():
+            raise RuntimeError("OPENROUTER_API_KEY is not set. Please add it in your Vercel Environment Variables.")
         last_error = None
         for model_name in PREFERRED_MODELS:
             try:

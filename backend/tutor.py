@@ -40,8 +40,14 @@ HYBRID_GROUNDING = """GROUNDING SCOPE (Document Grounded):
 
 class Tutor:
     def __init__(self, model: str = None, temperature: float = 0.3) -> None:
-        # 4096 tokens ensures answers and comprehensive explanations finish completely
-        self.llm = get_llm(temperature=temperature, max_tokens=4096)
+        self.temperature = temperature
+        self._llm = None
+
+    @property
+    def llm(self):
+        if self._llm is None:
+            self._llm = get_llm(temperature=self.temperature, max_tokens=4096)
+        return self._llm
 
     def _format_context(self, docs):
         parts = []

@@ -73,14 +73,19 @@ Section Summaries:
 
 class Summarizer:
     def __init__(self, model: str = None, batch_size: int = 4, max_workers: int = 4):
-        # 4096 max_tokens ensures comprehensive summaries finish cleanly without abrupt cutoff
-        self.llm = get_llm(temperature=0.1, max_tokens=4096)
+        self._llm = None
         self.map_prompt_detailed = ChatPromptTemplate.from_template(MAP_PROMPT_DETAILED)
         self.reduce_prompt_detailed = ChatPromptTemplate.from_template(REDUCE_PROMPT_DETAILED)
         self.map_prompt_concise = ChatPromptTemplate.from_template(MAP_PROMPT_CONCISE)
         self.reduce_prompt_concise = ChatPromptTemplate.from_template(REDUCE_PROMPT_CONCISE)
         self.batch_size = batch_size
         self.max_workers = max_workers
+
+    @property
+    def llm(self):
+        if self._llm is None:
+            self._llm = get_llm(temperature=0.1, max_tokens=4096)
+        return self._llm
 
     def _batch_chunks(self, chunks: List[Any]) -> List[List[Any]]:
         return [

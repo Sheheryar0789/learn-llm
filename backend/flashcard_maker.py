@@ -21,9 +21,15 @@ Material:
 class FlashcardMaker:
 
     def __init__(self, model: str = None):
-        fallback_llm = get_llm(temperature=0.3, max_tokens=1536)
-        self.llm = fallback_llm.with_structured_output(FlashcardSet)
+        self._llm = None
         self.prompt = ChatPromptTemplate.from_template(FLASHCARD_PROMPT)
+
+    @property
+    def llm(self):
+        if self._llm is None:
+            fallback_llm = get_llm(temperature=0.3, max_tokens=1536)
+            self._llm = fallback_llm.with_structured_output(FlashcardSet)
+        return self._llm
 
     def generate(self, chunks, n=8):
         text = "\n\n".join(c.page_content for c in chunks)
