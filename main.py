@@ -1,3 +1,6 @@
+# Export FastAPI app for Vercel entrypoint auto-detection
+from backend.app import app
+
 from backend.shared_resource import embedding_model # resource from backend
 from backend.orchestrator import Orchestrator   # resource from backend
 from backend.ingestor import Ingestor
