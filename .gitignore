@@ -22,6 +22,7 @@ backend/store.json
 # Temporary / Scratch files
 addition.txt
 temp.txt
+uv.lock
 
 # Dynamic user uploads in docs
 docs/*-*/
