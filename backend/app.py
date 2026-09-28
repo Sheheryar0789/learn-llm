@@ -123,6 +123,9 @@ class ResetPasswordRequest(BaseModel):
     token: str
     new_password: str
 
+class ExchangeCodeRequest(BaseModel):
+    code: str
+
 
 class KeyConceptsRequest(BaseModel):
     user_id: str
@@ -377,8 +380,19 @@ def signup(req: AuthSignUpRequest):
     }
 
 @app.get("/api/auth/google-url")
-def google_auth_url(redirect_to: str = "http://localhost:5173"):
-    res = auth_sign_in_google(redirect_to=redirect_to)
+def google_auth_url(
+    request: Request,
+    redirect_to: Optional[str] = Query(None)
+):
+    target = redirect_to
+    if not target:
+        origin = request.headers.get("origin") or request.headers.get("referer")
+        if origin:
+            target = origin.rstrip("/")
+        else:
+            target = "http://localhost:5173"
+
+    res = auth_sign_in_google(redirect_to=target)
     if not res.get("success"):
         raise HTTPException(
             status_code=503,
@@ -387,14 +401,21 @@ def google_auth_url(redirect_to: str = "http://localhost:5173"):
     return res
 
 @app.post("/api/auth/exchange-code")
-def exchange_code(code: str = Query(...)):
-    if code == "mock_google_oauth_success":
+def exchange_code(
+    req: Optional[ExchangeCodeRequest] = None,
+    code: Optional[str] = Query(None)
+):
+    auth_code = (req.code if req else None) or code
+    if not auth_code:
+        raise HTTPException(status_code=400, detail="Missing auth code parameter.")
+
+    if auth_code == "mock_google_oauth_success":
         raise HTTPException(
             status_code=400,
             detail="Mock OAuth credentials are permanently rejected. Please authenticate through valid OAuth or email/password."
         )
 
-    res = auth_exchange_code(code)
+    res = auth_exchange_code(auth_code)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Failed code exchange"))
 

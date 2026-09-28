@@ -23,7 +23,8 @@ export default function AuthModal({
     setError('');
     setGoogleLoading(true);
     try {
-      await signInWithGoogle();
+      const redirectUri = window.location.origin;
+      await signInWithGoogle(redirectUri);
     } catch (err) {
       // Fallback to backend redirect endpoint if direct client OAuth had issues
       try {

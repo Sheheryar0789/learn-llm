@@ -17,8 +17,16 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
  * Initiates Google OAuth redirect.
  * Uses window.location.origin as the redirect target.
  */
-export async function signInWithGoogle() {
-  const redirectTo = window.location.origin;
+export async function signInWithGoogle(customRedirect) {
+  // Dynamic redirect resolver:
+  // 1. Explicit parameter if supplied
+  // 2. VITE_REDIRECT_URL or VITE_SITE_URL if configured
+  // 3. Current browser window location origin (e.g. Codespace, Vercel, localhost)
+  let redirectTo = customRedirect || import.meta.env.VITE_REDIRECT_URL || import.meta.env.VITE_SITE_URL;
+  if (!redirectTo && typeof window !== 'undefined') {
+    redirectTo = window.location.origin;
+  }
+
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {

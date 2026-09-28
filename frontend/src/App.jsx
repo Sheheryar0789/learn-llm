@@ -421,7 +421,8 @@ export default function App() {
 
   const handleGoogleAuth = async () => {
     try {
-      await signInWithGoogle();
+      const redirectUri = window.location.origin;
+      await signInWithGoogle(redirectUri);
     } catch (err) {
       // Fallback to backend redirect endpoint
       try {
