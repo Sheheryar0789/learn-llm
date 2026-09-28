@@ -84,8 +84,10 @@ class Ingestor:
 
     @staticmethod
     def ingest_youtube(url: str) -> List[Document]:
+        import re
         ytt_api = YouTubeTranscriptApi()
-        video_id = url.split("v=")[-1].split("&")[0]
+        match = re.search(r"(?:v=|\/embed\/|\/shorts\/|youtu\.be\/)([0-9A-Za-z_-]{11})", url)
+        video_id = match.group(1) if match else url.split("v=")[-1].split("&")[0].strip()
         transcript = ytt_api.fetch(video_id)
         text = TextFormatter().format_transcript(transcript=transcript)
         return [Document(page_content=text, metadata={"source": url})]

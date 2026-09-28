@@ -67,17 +67,45 @@ class FallbackLLM(Runnable[Any, Any]):
             except Exception as e:
                 print(f"[FallbackLLM Stream] Model '{model_name}' failed ({e}). Falling back...")
 
-    def with_structured_output(self, schema: Any):
-        """Wraps model with structured output, supporting fallback."""
+    def with_structured_output(self, schema: Any) -> "FallbackStructuredLLM":
+        """Returns a FallbackStructuredLLM that automatically falls back across models at runtime."""
+        return FallbackStructuredLLM(schema=schema, temperature=self.temperature, max_tokens=self.max_tokens)
+
+
+class FallbackStructuredLLM(Runnable[Any, Any]):
+    """
+    A LangChain Runnable that wraps with_structured_output with automatic
+    runtime fallback across PREFERRED_MODELS if rate limits or errors occur.
+    """
+    def __init__(self, schema: Any, temperature: float = 0.2, max_tokens: int = 4096):
+        super().__init__()
+        self.schema = schema
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+
+    def _get_llm_instance(self, model_name: str) -> ChatOpenRouter:
+        key = os.getenv("OPENROUTER_API_KEY", "").strip() or "missing_openrouter_api_key"
+        return ChatOpenRouter(
+            model=model_name,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            api_key=key
+        )
+
+    def invoke(self, input: Any, config: Optional[RunnableConfig] = None, **kwargs) -> Any:
+        if not os.getenv("OPENROUTER_API_KEY", "").strip():
+            raise RuntimeError("OPENROUTER_API_KEY is not set.")
+        last_error = None
         for model_name in PREFERRED_MODELS:
             try:
-                llm = self._get_llm_instance(model_name).with_structured_output(schema)
-                return llm
+                llm = self._get_llm_instance(model_name).with_structured_output(self.schema)
+                res = llm.invoke(input, config=config, **kwargs)
+                return res
             except Exception as e:
-                print(f"[FallbackLLM Structured] Model '{model_name}' failed ({e}). Trying next...")
-        
-        # Fallback default
-        return self._get_llm_instance(PREFERRED_MODELS[0]).with_structured_output(schema)
+                print(f"[FallbackStructuredLLM] Model '{model_name}' failed ({e}). Falling back...")
+                last_error = e
+
+        raise RuntimeError(f"[FallbackStructuredLLM] All models failed. Last error: {last_error}")
 
 
 def get_llm(temperature: float = 0.2, max_tokens: int = 4096) -> FallbackLLM:

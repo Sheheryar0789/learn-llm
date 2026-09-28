@@ -237,18 +237,12 @@ def cascade_delete_session_data(uid: str, session: Dict[str, Any], remaining_use
         except Exception as e:
             print(f"[CASCADE DELETE] Chroma chunks purge notice for {src}: {e}")
 
-        local_file = Path("./docs") / uid / src
-        if local_file.exists():
-            try:
-                local_file.unlink()
-            except Exception:
-                pass
-        legacy_file = Path("./docs") / src
-        if legacy_file.exists():
-            try:
-                legacy_file.unlink()
-            except Exception:
-                pass
+        for p in [get_docs_dir() / uid / src, Path("./docs") / uid / src, Path("./docs") / src]:
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
 
         try:
             purge_user_document(uid, src)
@@ -278,7 +272,7 @@ def root_check():
         "status": "online",
         "service": "Learn LLM API",
         "version": "2.5.0",
-        "runtime": "Vercel Serverless" if os.getenv("VERCEL") else "FastAPI"
+        "runtime": "Google Cloud Run" if os.getenv("K_SERVICE") else ("Vercel Serverless" if os.getenv("VERCEL") else "FastAPI Container")
     }
 
 @app.get("/api/health")
@@ -820,20 +814,12 @@ def delete_document(source_name: str = Query(...), user_id: str = Query(...)):
         purge_user_document(uid, source_name)
         Ingestor.delete_document_chunks(source_name, user_id=uid)
 
-        local_file = Path("./docs") / uid / source_name
-        if local_file.exists():
-            try:
-                local_file.unlink()
-            except Exception:
-                pass
-
-        # Also check root ./docs/ just in case
-        legacy_file = Path("./docs") / source_name
-        if legacy_file.exists():
-            try:
-                legacy_file.unlink()
-            except Exception:
-                pass
+        for p in [get_docs_dir() / uid / source_name, Path("./docs") / uid / source_name, Path("./docs") / source_name]:
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
 
         key_prefix = f"{uid}:"
         to_delete = [k for k in ACTIVE_ORCHESTRATORS if k.startswith(key_prefix) and source_name in k]
