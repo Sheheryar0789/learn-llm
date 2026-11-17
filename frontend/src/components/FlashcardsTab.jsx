@@ -37,12 +37,37 @@ export default function FlashcardsTab({
 
   // Fetch cards on mount or session change
   useEffect(() => {
-    if (sessionDocs.length > 0) {
+    if (session?.id) {
+      fetchSessionCards(session.id);
+    } else if (sessionDocs.length > 0) {
       fetchCards(sessionDocs[0]);
     } else {
       setCards([]);
     }
-  }, [sessionDocs, user?.id]);
+  }, [session?.id, sessionDocs, user?.id]);
+
+  const fetchSessionCards = async (sessionId) => {
+    if (!sessionId) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/flashcards?user_id=${user?.id}`);
+      const data = await res.json();
+      if (data.cards && Array.isArray(data.cards) && data.cards.length > 0) {
+        setCards(data.cards);
+        setCurrentIndex(0);
+        setIsFlipped(false);
+      } else if (sessionDocs.length > 0) {
+        await fetchCards(sessionDocs[0]);
+      } else {
+        setCards([]);
+      }
+    } catch (e) {
+      console.error("Error fetching session flashcards:", e);
+      setCards([]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   // Space key to flip card & Arrow keys to navigate
   useEffect(() => {
@@ -132,6 +157,7 @@ export default function FlashcardsTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: user?.id,
+          session_id: session?.id,
           source_names: sessionDocs,
           num_cards: defaultCount
         })
@@ -167,6 +193,7 @@ export default function FlashcardsTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: user?.id,
+          session_id: session?.id,
           source_name: sessionDocs[0],
           question: newCard.question,
           answer: newCard.answer

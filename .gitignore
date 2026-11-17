@@ -9,6 +9,7 @@ wheels/
 # Virtual environments
 .venv
 .env
+PROJECT_STATE.md
 
 # Local Chroma database
 chroma_db/

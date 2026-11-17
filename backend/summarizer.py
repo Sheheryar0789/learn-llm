@@ -3,48 +3,53 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import List, Any, Optional
 from backend.llm_factory import get_llm
 
-MAP_PROMPT_DETAILED = """You are an expert academic research assistant and educator. Summarize the following section of study material into exhaustive, highly detailed analytical study notes.
+MAP_PROMPT_DETAILED = """You are an expert academic summarizer and educator. Summarize the following section of study material into a high-density, concise summary that does NOT skip any details.
 
 CRITICAL REQUIREMENTS:
-- Provide rich, full-paragraph prose explanations covering context, mechanisms, significance, and rationale.
-- Preserve EVERY specific fact, technical term, equation, numerical value, date, theorem, author reference, and named entity.
-- Do NOT output superficial bullet lists. Write full, well-structured academic sentences.
+- BE CONCISE: Eliminate all conversational filler, preamble, and wordy prose. Maximize information density per sentence.
+- DO NOT SKIP DETAILS: Retain EVERY specific fact, technical concept, mechanism, definition, equation, numerical value, date, theorem, and named entity.
+- Structure using clear subheadings (### Concept Title) and informative, high-density bullet points or compact sentences.
+- Bold key terms (**Term**) with their exact, succinct explanation.
 - Ensure the output ends with complete sentences without abrupt cutoff.
-- Use clear bold section subheadings (e.g., ### Concept Title) to group related ideas.
 
 Section text:
 {text}
 """
 
-REDUCE_PROMPT_DETAILED = """You are synthesizing a master academic study guide from section summaries of a textbook or research paper.
+REDUCE_PROMPT_DETAILED = """You are synthesizing a master academic study summary from section summaries of a textbook or research paper.
 Do NOT use flashy emojis or icons anywhere in your output. Maintain a clean, professional academic tone.
 Ensure the synthesis finishes completely without being cut off mid-thought or mid-sentence.
 
-Generate an exhaustive, deep-dive study guide organized cleanly into the following Markdown sections:
+CRITICAL CORE OBJECTIVE:
+Generate a summary that is STRICTLY CONCISE yet DOES NOT SKIP ANY DETAILS. It must be tightly written, compact, and packed with high information density across all document sections.
+
+Organize the synthesized summary into the following Markdown sections:
 
 # Executive Overview & Core Thesis
-Write 2 to 3 detailed, high-level paragraphs explaining the document's central subject matter, background context, main hypotheses, and overarching significance.
+Write 1 to 2 dense, high-impact paragraphs defining the document's central subject matter, background context, main hypotheses, and overarching significance with zero fluff.
 
-# Comprehensive Analytical Breakdown
-For each major topic or module in the document, create a dedicated bold header (## Topic Name). Provide thorough, in-depth prose paragraphs detailing mechanisms, process steps, cause-and-effect relationships, and evidence presented. Avoid bare bullet points — use detailed paragraphs with bold emphasis on key terms.
+# Comprehensive Concept Breakdown
+For each major topic or module in the document:
+Create a dedicated header (## Topic Name). Provide high-density, informative bullet points that detail mechanisms, process steps, cause-and-effect relationships, and evidence. Bold all key terms (**Key Term**) and define them succinctly. Cover all sub-points and nuances thoroughly—do NOT omit any topic, step, or detail.
 
 # Technical Facts, Data & Formulas
-Provide a comprehensive breakdown of all specific quantitative metrics, dates, experimental values, equations, laws, and structural definitions found in the document.
+Provide a compact, exhaustive breakdown of all specific quantitative metrics, dates, experimental values, equations, laws, and structural definitions found in the document.
 
 # Essential Key Concepts & Terminology
-Define every critical term and theoretical model with a detailed 1-2 sentence explanation that encapsulates its full academic meaning for exam preparation.
+Provide a complete glossary defining every critical term and theoretical concept:
+- **Term**: Precise, complete 1-sentence definition capturing its full academic meaning without wordiness.
 
 Section Summaries:
 {text}
 """
 
-MAP_PROMPT_CONCISE = """You are an expert tutor preparing high-yield exam revision notes.
-Summarize the following section into direct, high-yield bullet points and key takeaways.
+MAP_PROMPT_CONCISE = """You are an expert tutor preparing high-yield study revision summaries.
+Summarize the following section into concise, high-yield bullet points that do NOT skip details.
 
 CRITICAL REQUIREMENTS:
-- Focus on high-yield exam takeaways, critical definitions, formulas, and facts.
-- Use concise, punchy bullet points.
-- Preserve exact terminology and metrics.
+- BE CONCISE: Write punchy, direct bullet points with zero fluff.
+- DO NOT SKIP DETAILS: Preserve all critical definitions, exact terminology, formulas, numerical values, and mechanisms.
+- Cover all key points from this section systematically without omitting subtopics.
 - Ensure complete sentences without abrupt truncation.
 
 Section text:
@@ -55,16 +60,22 @@ REDUCE_PROMPT_CONCISE = """You are creating a high-yield study summary cheat she
 Do NOT use emojis or icons. Maintain a clean, academic tone.
 Ensure complete output without truncation.
 
-Generate a clean, high-yield revision summary organized into:
+CRITICAL CORE OBJECTIVE:
+Generate a summary that is CONCISE and DOES NOT SKIP DETAILS. Maximize information density so students get full conceptual coverage in a compact format.
+
+Organize into:
 
 # Core Takeaways
-- 4 to 6 high-yield bullet points summarizing the most critical facts and thesis.
+- Dense, high-yield bullet points capturing the core thesis and critical takeaways across all sections without fluff.
 
 # Key Topics & Concepts
-- Group key concepts with bold titles and direct 1-line explanations.
+- For each topic, group key concepts with bold titles (## Topic Name) and high-density, direct explanations covering all mechanisms and sub-points.
 
 # Critical Facts & Formulas
-- Quantitative values, equations, theorems, and definitions essential for testing.
+- Quantitative values, equations, theorems, laws, and essential testing metrics.
+
+# Key Terminology
+- **Term**: Precise, compact definition for every essential term.
 
 Section Summaries:
 {text}

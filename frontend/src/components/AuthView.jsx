@@ -76,14 +76,11 @@ export default function AuthView({
         return;
       }
       setIsSubmitting(true);
-      try {
-        // Trigger Supabase client password reset if available
-        try {
-          await resetPasswordForEmail(email.trim());
-        } catch (suErr) {
-          console.warn("Supabase client reset notice:", suErr?.message);
-        }
+      setErrorMsg('');
+      setIsGoogleError(false);
 
+      try {
+        // Step 1: Check if the email exists on the server BEFORE sending any reset email
         const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -98,6 +95,14 @@ export default function AuthView({
           }
           return;
         }
+
+        // Step 2: Account exists! Now trigger password reset email via Supabase
+        try {
+          await resetPasswordForEmail(email.trim());
+        } catch (suErr) {
+          console.warn("Supabase client reset notice:", suErr?.message);
+        }
+
         if (data.reset_token) {
           setResetToken(data.reset_token);
         }
@@ -128,20 +133,30 @@ export default function AuthView({
 
       setIsSubmitting(true);
       try {
-        const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: email.trim(),
-            token: resetToken,
-            new_password: password
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.detail || 'Failed to update password.');
-          return;
+        // If Supabase session is active (e.g. from password recovery email), update Supabase password
+        try {
+          const { error: suErr } = await supabase.auth.updateUser({ password });
+          if (suErr) console.warn("Supabase updateUser notice:", suErr.message);
+        } catch (e) {}
+
+        // Also update local DataStore password if token is a standard backend token
+        if (resetToken && resetToken !== 'supabase-recovery') {
+          const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email.trim(),
+              token: resetToken,
+              new_password: password
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setErrorMsg(data.detail || 'Failed to update password.');
+            return;
+          }
         }
+
         setSuccessNotice('Your password has been successfully reset! Redirecting to sign in...');
         setTimeout(() => {
           setMode('login');

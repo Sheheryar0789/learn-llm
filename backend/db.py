@@ -102,6 +102,29 @@ def purge_user_chat_history(user_id: str, thread_id: str) -> bool:
         return supabase_manager.delete_user_chat_history(user_id, thread_id)
     return False
 
+def sync_notes(user_id: str, session_id: str, notes_text: str, style: str = "comprehensive"):
+    if supabase_manager and user_id and hasattr(supabase_manager, "save_notes"):
+        try:
+            supabase_manager.save_notes(user_id, session_id, notes_text, style)
+        except Exception:
+            pass
+
+def fetch_user_notes(user_id: str, session_id: str = None) -> List[Dict[str, Any]]:
+    if supabase_manager and user_id and hasattr(supabase_manager, "get_user_notes"):
+        try:
+            return supabase_manager.get_user_notes(user_id, session_id)
+        except Exception:
+            return []
+    return []
+
+def purge_user_notes(user_id: str, session_id: str = None) -> bool:
+    if supabase_manager and user_id and hasattr(supabase_manager, "delete_user_notes"):
+        try:
+            return supabase_manager.delete_user_notes(user_id, session_id)
+        except Exception:
+            return False
+    return False
+
 def auth_reset_password_for_email(email: str, redirect_to: str = "http://localhost:5173") -> Dict[str, Any]:
     if supabase_manager:
         return supabase_manager.reset_password_for_email(email, redirect_to)

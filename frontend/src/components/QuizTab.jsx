@@ -28,6 +28,36 @@ export default function QuizTab({
     if (settings.quizDifficulty) setDifficulty(settings.quizDifficulty);
   }, [settings.quizCount, settings.quizDifficulty]);
 
+  // Load saved session quiz on mount or session change
+  useEffect(() => {
+    if (session?.id) {
+      fetchSessionQuiz(session.id);
+    } else {
+      setQuiz(null);
+      setSelectedAnswers({});
+      setSubmitted(false);
+    }
+  }, [session?.id, user?.id]);
+
+  const fetchSessionQuiz = async (sessionId) => {
+    if (!sessionId) return;
+    setIsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/quiz?user_id=${user?.id}`);
+      const data = await res.json();
+      if (data.quiz && data.quiz.questions) {
+        setQuiz(data.quiz);
+      } else {
+        setQuiz(null);
+      }
+    } catch (e) {
+      console.error("Failed to load session quiz:", e);
+      setQuiz(null);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleGenerateQuiz = async () => {
     if (sessionDocs.length === 0 || isLoading) return;
     setIsLoading(true);
@@ -41,6 +71,7 @@ export default function QuizTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: user?.id,
+          session_id: session?.id,
           source_names: sessionDocs,
           num_questions: questionCount,
           difficulty: difficulty.toLowerCase()

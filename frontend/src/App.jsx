@@ -34,6 +34,11 @@ export default function App() {
   // User profile: Strictly authenticated users only. Null means unauthenticated (shows AuthView)
   const [user, setUser] = useState(() => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      // If user came via reset token or password recovery, prioritize password reset over auto-login
+      if (params.get('reset_token') || (typeof window !== 'undefined' && window.location.hash.includes('type=recovery'))) {
+        return null;
+      }
       const saved = localStorage.getItem('sensei_profile');
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -80,6 +85,9 @@ export default function App() {
       const email = params.get('email');
       if (token) {
         return { mode: 'reset-password', token, email: email || '' };
+      }
+      if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
+        return { mode: 'reset-password', token: 'supabase-recovery', email: email || '' };
       }
     } catch (e) {}
     return { mode: 'login', token: '', email: '' };
@@ -237,7 +245,16 @@ export default function App() {
 
     // 3. Listen to Supabase Auth State Changes
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user) {
+      if (event === 'PASSWORD_RECOVERY') {
+        setUser(null);
+        setResetState({
+          mode: 'reset-password',
+          token: 'supabase-recovery',
+          email: session?.user?.email || ''
+        });
+        return;
+      }
+      if (session?.user && resetState.mode !== 'reset-password') {
         const authUser = {
           id: session.user.id,
           email: session.user.email,

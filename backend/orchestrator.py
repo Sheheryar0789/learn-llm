@@ -3,6 +3,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 from .flashcard_maker import FlashcardMaker
+from .notes_maker import NotesMaker
 from .retriever import Retriever
 from .summarizer import Summarizer
 from .tutor import Tutor
@@ -12,6 +13,7 @@ from pathlib import Path
 tutor = Tutor()
 summarizer = Summarizer()
 flashcard_maker = FlashcardMaker()
+notes_maker = NotesMaker()
 
 
 class TutorState(TypedDict):
@@ -96,3 +98,36 @@ class Orchestrator:
             else:
                 summary = combined
         return flashcard_maker.generate_from_summary(summary, n=n)
+
+    def make_notes(self, source_name: str = None, style: str = "comprehensive", focus: str = None) -> str:
+        # Normalize source_name - treat 'all' and 'All Documents' as session-wide synthesis
+        target_doc = None
+        if source_name and str(source_name).strip().lower() not in ("all", "all documents", "all attached documents"):
+            target_doc = str(source_name).strip()
+
+        if target_doc:
+            if target_doc in self.summaries and self.summaries[target_doc]:
+                return notes_maker.generate(self.summaries[target_doc], style=style, focus=focus)
+            chunks = self.retriever.get_all_chunks(target_doc)
+            if chunks:
+                return notes_maker.generate(chunks[:30], style=style, focus=focus)
+            # If target doc has no individual chunks, check if session has other summaries
+            if self.summaries and any(self.summaries.values()):
+                combined = "\n\n---\n\n".join([f"## {s}\n{text}" for s, text in self.summaries.items() if text])
+                return notes_maker.generate(combined, style=style, focus=focus)
+            return f"No study content found for document '{target_doc}'."
+
+        # Multi-document session synthesis: prefer existing summaries for highest information density
+        if self.summaries and any(self.summaries.values()):
+            combined = "\n\n---\n\n".join([f"## {s}\n{text}" for s, text in self.summaries.items() if text])
+            return notes_maker.generate(combined, style=style, focus=focus)
+
+        # Fallback to retrieved chunks across sources
+        all_chunks = []
+        for s in self.retriever.source_names:
+            all_chunks.extend(self.retriever.get_all_chunks(s))
+
+        if all_chunks:
+            return notes_maker.generate(all_chunks[:30], style=style, focus=focus)
+        return "No study material found in this session."
+

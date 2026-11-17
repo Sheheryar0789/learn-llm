@@ -7,20 +7,17 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# List of models in order of priority: Primary Gemini -> Free Qwen & fallback models
+# Strictly Gemini LLM models
 PREFERRED_MODELS = [
     "google/gemini-2.5-flash-lite",
     "google/gemini-2.5-flash",
-    "qwen/qwen3.8-27b:free",
-    "liquid/lfm-2.5-2.6b:free",
 ]
 
 
 class FallbackLLM(Runnable[Any, Any]):
     """
     A native LangChain Runnable LLM wrapper that defaults to Gemini and automatically 
-    falls back to qwen/qwen3.8-27b:free or alternative free OpenRouter models if rate 
-    limits or quota errors occur.
+    falls back to free OpenRouter models if rate limits or quota errors occur.
     """
     def __init__(self, temperature: float = 0.2, max_tokens: int = 4096):
         super().__init__()
@@ -46,7 +43,24 @@ class FallbackLLM(Runnable[Any, Any]):
                 llm = self._get_llm_instance(model_name)
                 res = llm.invoke(input, config=config, **kwargs)
                 return res
-            except (TooManyRequestsResponseError, Exception) as e:
+            except Exception as e:
+                err_str = str(e)
+                # If OpenRouter rejects request due to credit/max_tokens buffer, retry with affordable tokens
+                if "fewer max_tokens" in err_str or "can only afford" in err_str:
+                    try:
+                        import re
+                        m = re.search(r"can only afford (\d+)", err_str)
+                        reduced = max(512, int(m.group(1)) - 50) if m else 1500
+                        print(f"[FallbackLLM] Retrying '{model_name}' with affordable max_tokens={reduced}...")
+                        retry_llm = ChatOpenRouter(
+                            model=model_name,
+                            temperature=self.temperature,
+                            max_tokens=reduced,
+                            api_key=os.getenv("OPENROUTER_API_KEY", "").strip()
+                        )
+                        return retry_llm.invoke(input, config=config, **kwargs)
+                    except Exception as retry_err:
+                        print(f"[FallbackLLM] Retry for '{model_name}' failed: {retry_err}")
                 print(f"[FallbackLLM] Model '{model_name}' failed ({e}). Falling back...")
                 last_error = e
 
@@ -102,6 +116,23 @@ class FallbackStructuredLLM(Runnable[Any, Any]):
                 res = llm.invoke(input, config=config, **kwargs)
                 return res
             except Exception as e:
+                err_str = str(e)
+                if "fewer max_tokens" in err_str or "can only afford" in err_str:
+                    try:
+                        import re
+                        m = re.search(r"can only afford (\d+)", err_str)
+                        reduced = max(512, int(m.group(1)) - 50) if m else 1500
+                        print(f"[FallbackStructuredLLM] Retrying '{model_name}' with affordable max_tokens={reduced}...")
+                        retry_instance = ChatOpenRouter(
+                            model=model_name,
+                            temperature=self.temperature,
+                            max_tokens=reduced,
+                            api_key=os.getenv("OPENROUTER_API_KEY", "").strip()
+                        )
+                        retry_llm = retry_instance.with_structured_output(self.schema)
+                        return retry_llm.invoke(input, config=config, **kwargs)
+                    except Exception as retry_err:
+                        print(f"[FallbackStructuredLLM] Retry for '{model_name}' failed: {retry_err}")
                 print(f"[FallbackStructuredLLM] Model '{model_name}' failed ({e}). Falling back...")
                 last_error = e
 

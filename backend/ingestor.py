@@ -1,5 +1,5 @@
 from typing import List
-from langchain_community.document_loaders import PyMuPDFLoader
+import fitz  # PyMuPDF direct high-speed loader without torch/community overhead
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api.formatters import TextFormatter
 from langchain_core.documents import Document
@@ -13,8 +13,17 @@ class Ingestor:
 
     @staticmethod
     def ingest_pdf(path: str) -> List[Document]:
-        pdf_loader = PyMuPDFLoader(path)
-        documents = pdf_loader.load()
+        doc = fitz.open(path)
+        documents = []
+        for page_idx, page in enumerate(doc):
+            text = page.get_text() or ""
+            documents.append(
+                Document(
+                    page_content=text,
+                    metadata={"source": path, "page": page_idx + 1}
+                )
+            )
+        doc.close()
         return documents
 
     @staticmethod

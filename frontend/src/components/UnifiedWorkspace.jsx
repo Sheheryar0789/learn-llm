@@ -15,6 +15,7 @@ import {
 import SummaryView from './SummaryView';
 import QuizTab from './QuizTab';
 import FlashcardsTab from './FlashcardsTab';
+import NotesTab from './NotesTab';
 import { truncateMiddle, cleanLatexAndArrows } from '../utils/formatters';
 
 // Lightweight Markdown Formatter for AI answers
@@ -56,7 +57,7 @@ function FormattedText({ content }) {
       }
       if (/^[←→↔⇐⇒↑↓]$/.test(part)) {
         return (
-          <span key={idx} className="inline-block mx-0.5 font-bold text-sm sm:text-base text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
+          <span key={idx} className="inline-flex items-center justify-center font-bold text-xs sm:text-sm px-1.5 py-0.5 mx-0.5 rounded bg-[#e8efeb] dark:bg-[#142920] text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
             {part}
           </span>
         );
@@ -140,7 +141,15 @@ export default function UnifiedWorkspace({
 
   const chatEndRef = useRef(null);
 
-  const sessionDocs = session?.source_names || [];
+  const sessionDocs = (
+    (session?.source_names && session.source_names.length > 0)
+      ? session.source_names
+      : (session?.source_name
+          ? [session.source_name]
+          : (session?.sources && session.sources.length > 0
+              ? session.sources
+              : (session?.summaries ? Object.keys(session.summaries) : [])))
+  ).filter(Boolean);
   const rawTitle = session?.title || sessionDocs[0] || 'Study Workspace';
   const truncatedTitle = truncateMiddle(rawTitle, 30);
   const folderName = session?.folder_name || 'Default';
@@ -284,6 +293,19 @@ export default function UnifiedWorkspace({
           >
             <MessageSquare className="size-3.5" strokeWidth={1.8} />
             <span>Q&A / Chat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('notes')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              activeSubTab === 'notes'
+                ? 'bg-white dark:bg-[#1c1c1c] text-[#2b5747] dark:text-[#34d399] shadow-2xs'
+                : 'text-[#5f5f5b] dark:text-[#a3a3a3] hover:text-[#1a1a1a] dark:hover:text-[#f5f5f5]'
+            }`}
+          >
+            <FileText className="size-3.5" strokeWidth={1.8} />
+            <span>Notes</span>
           </button>
 
           <button
@@ -479,7 +501,20 @@ export default function UnifiedWorkspace({
         </div>
       </div>
 
-      {/* SUB-TAB 3: QUIZ MAKER */}
+      {/* SUB-TAB 3: STUDY NOTES */}
+      <div 
+        style={{ display: activeSubTab === 'notes' ? 'flex' : 'none' }}
+        className="flex-1 flex flex-col h-full min-h-0 bg-[#fafafa] dark:bg-[#121212]"
+      >
+        <NotesTab
+          session={session}
+          user={user}
+          settings={settings}
+          API_BASE={API_BASE}
+        />
+      </div>
+
+      {/* SUB-TAB 4: QUIZ MAKER */}
       <div 
         style={{ display: activeSubTab === 'quiz' ? 'block' : 'none' }}
         className="flex-1 overflow-y-auto"

@@ -32,7 +32,7 @@ function formatInline(text) {
     }
     if (/^[←→↔⇐⇒↑↓]$/.test(part)) {
       return (
-        <span key={idx} className="inline-block mx-0.5 font-bold text-sm sm:text-base text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
+        <span key={idx} className="inline-flex items-center justify-center font-bold text-xs sm:text-sm px-1.5 py-0.5 mx-0.5 rounded bg-[#e8efeb] dark:bg-[#142920] text-[#2b5747] dark:text-[#34d399] select-none align-middle" title="Arrow">
           {part}
         </span>
       );

@@ -16,7 +16,8 @@ DEFAULT_STORE = {
     "users": {},     # email -> {id, email, password, full_name, created_at}
     "reset_tokens": {}, # token -> {email, expires_at, used, created_at}
     "quizzes": {},      # session_id -> {user_id, session_id, quiz, saved_at}
-    "flashcards": {}    # session_id -> {user_id, session_id, flashcards, saved_at}
+    "flashcards": {},   # session_id -> {user_id, session_id, flashcards, saved_at}
+    "notes": {}         # session_id -> {user_id, session_id, notes, style, saved_at}
 }
 
 class DataStore:
@@ -147,11 +148,12 @@ class DataStore:
         remaining_sessions = [s for s in user_sessions if s.get("folder_id") != folder_id]
         self._data["sessions"][user_id] = remaining_sessions
 
-        # Purge quiz & flashcards for each deleted session
+        # Purge quiz, flashcards & notes for each deleted session
         for s in deleted_sessions:
             s_id = s["id"]
             self._data.get("quizzes", {}).pop(s_id, None)
             self._data.get("flashcards", {}).pop(s_id, None)
+            self._data.get("notes", {}).pop(s_id, None)
 
         self._save()
         return {
@@ -311,9 +313,10 @@ class DataStore:
             return None
         self._data["sessions"][user_id] = [s for s in user_sessions if s["id"] != session_id]
         
-        # Purge session quiz & flashcards stored in data_store
+        # Purge session quiz, flashcards & notes stored in data_store
         self._data.get("quizzes", {}).pop(session_id, None)
         self._data.get("flashcards", {}).pop(session_id, None)
+        self._data.get("notes", {}).pop(session_id, None)
         self._save()
         return target
 
@@ -351,6 +354,25 @@ class DataStore:
         fc_record = self._data.get("flashcards", {}).get(session_id)
         if fc_record and fc_record.get("user_id") == user_id:
             return fc_record.get("flashcards")
+        return None
+
+    def save_session_notes(self, user_id: str, session_id: str, notes_data: Any, style: str = "comprehensive"):
+        if "notes" not in self._data:
+            self._data["notes"] = {}
+        self._data["notes"][session_id] = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "notes": notes_data,
+            "style": style,
+            "saved_at": datetime.now(timezone.utc).isoformat()
+        }
+        self._save()
+
+    def get_session_notes(self, user_id: str, session_id: str) -> Optional[Dict[str, Any]]:
+        self._reload_if_needed()
+        n_record = self._data.get("notes", {}).get(session_id)
+        if n_record and n_record.get("user_id") == user_id:
+            return n_record
         return None
 
     # ================= METRICS =================

@@ -1,6 +1,7 @@
 import os
 import uuid
 import hashlib
+from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,6 +63,9 @@ SESSION_FLASHCARDS: Dict[str, List[Dict[str, str]]] = {}
 # Persistent in-memory cache for document summaries
 SESSION_SUMMARIES: Dict[str, str] = {}
 
+# Persistent in-memory cache for study notes: key = f"{user_id}:{session_id}"
+SESSION_NOTES: Dict[str, Any] = {}
+
 
 # ================= SCHEMAS =================
 
@@ -105,6 +109,20 @@ class QuizRequest(BaseModel):
     num_questions: Optional[int] = 10
     difficulty: Optional[str] = "medium"      # "easy" | "medium" | "hard"
     session_id: Optional[str] = None
+
+class NotesRequest(BaseModel):
+    user_id: str
+    session_id: Optional[str] = None
+    source_name: Optional[str] = None
+    source_names: Optional[List[str]] = None
+    style: Optional[str] = "comprehensive"    # "comprehensive" | "cornell" | "outline" | "revision"
+    focus: Optional[str] = None
+
+class SaveNotesRequest(BaseModel):
+    user_id: str
+    session_id: str
+    notes: str
+    style: Optional[str] = "comprehensive"
 
 class AuthLoginRequest(BaseModel):
     email: str
@@ -213,9 +231,24 @@ def cascade_delete_session_data(uid: str, session: Dict[str, Any], remaining_use
     thread_id = session.get("thread_id")
     source_names = session.get("source_names", [])
 
-    # 1. Purge in-memory flashcards for this session
+    # 1. Purge in-memory & DataStore flashcards, quiz & notes for this session
     SESSION_FLASHCARDS.pop(f"{uid}:{session_id}", None)
     SESSION_FLASHCARDS.pop(session_id, None)
+    SESSION_NOTES.pop(f"{uid}:{session_id}", None)
+    SESSION_NOTES.pop(session_id, None)
+    SESSION_SUMMARIES.pop(f"{uid}:{session_id}", None)
+    SESSION_SUMMARIES.pop(session_id, None)
+
+    # Purge session quiz, flashcards & notes from DataStore
+    data_store._data.get("quizzes", {}).pop(session_id, None)
+    data_store._data.get("flashcards", {}).pop(session_id, None)
+    data_store._data.get("notes", {}).pop(session_id, None)
+    data_store._save()
+
+    try:
+        purge_user_notes(uid, session_id)
+    except Exception as e:
+        print(f"[CASCADE DELETE] Supabase notes purge notice for session {session_id}: {e}")
 
     # 2. Check which source documents are NOT used by any other session of this user
     remaining_sources = set()
@@ -284,7 +317,7 @@ def health_check():
         "status": "online",
         "supabase_connected": is_db_connected(),
         "primary_model": "google/gemini-2.5-flash-lite",
-        "fallback_model": "qwen/qwen3.8-27b:free"
+        "fallback_model": "google/gemini-2.5-flash"
     }
 
 
@@ -733,6 +766,40 @@ def get_session_quiz_endpoint(session_id: str, user_id: str = Query(...)):
     uid = validate_user_id(user_id)
     quiz = data_store.get_session_quiz(uid, session_id)
     return {"session_id": session_id, "quiz": quiz}
+
+@app.get("/api/sessions/{session_id}/notes")
+def get_session_notes_endpoint(session_id: str, user_id: str = Query(...)):
+    """Fetches saved notes for a session."""
+    uid = validate_user_id(user_id)
+    cached = SESSION_NOTES.get(f"{uid}:{session_id}")
+    if cached:
+        return {"session_id": session_id, **cached}
+
+    record = data_store.get_session_notes(uid, session_id)
+    if record:
+        notes_data = record.get("notes")
+        if isinstance(notes_data, dict):
+            return {"session_id": session_id, **notes_data}
+        return {
+            "session_id": session_id,
+            "notes": notes_data,
+            "style": record.get("style", "comprehensive"),
+            "saved_at": record.get("saved_at")
+        }
+    return {"session_id": session_id, "notes": None}
+
+@app.post("/api/sessions/{session_id}/notes/save")
+def save_session_notes_endpoint(session_id: str, req: SaveNotesRequest):
+    """Allows user to manually edit and persist notes for a session."""
+    uid = validate_user_id(req.user_id)
+    payload = {
+        "notes": req.notes,
+        "style": req.style or "custom",
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+    data_store.save_session_notes(uid, session_id, payload, style=req.style or "custom")
+    SESSION_NOTES[f"{uid}:{session_id}"] = payload
+    return {"success": True, "notes": payload}
 
 @app.put("/api/sessions/{session_id}")
 def update_session_endpoint(session_id: str, req: SessionUpdateRequest):
@@ -1237,6 +1304,108 @@ def generate_quiz(req: QuizRequest):
         data_store.save_session_quiz(uid, req.session_id, quiz_payload)
 
     return quiz_payload
+
+
+# ----- STUDY NOTES ENDPOINTS -----
+
+@app.post("/api/notes/generate")
+def generate_notes_endpoint(req: NotesRequest):
+    """Generates structured study notes across session documents or a single document."""
+    uid = validate_user_id(req.user_id)
+
+    # 1. Filter out 'all' and 'All Documents' aliases from explicit sources
+    explicit_sources = [
+        s.strip() for s in (req.source_names or [])
+        if s and str(s).strip().lower() not in ("all", "all documents", "all attached documents")
+    ]
+    if not explicit_sources and req.source_name and str(req.source_name).strip().lower() not in ("all", "all documents", "all attached documents"):
+        explicit_sources = [req.source_name.strip()]
+
+    target_sources = list(explicit_sources)
+    session = None
+
+    # 2. Look up session by ID
+    if req.session_id:
+        try:
+            session = data_store.get_session(uid, req.session_id)
+        except Exception:
+            session = None
+
+        # Cross-user fallback check in data_store if not found
+        if not session:
+            for _, s_list in data_store._data.get("sessions", {}).items():
+                match = next((s for s in s_list if s.get("id") == req.session_id), None)
+                if match:
+                    session = match
+                    break
+
+        # Populate target_sources from session if not explicitly provided
+        if session and not target_sources:
+            session_srcs = [
+                s for s in session.get("source_names", [])
+                if s and str(s).strip().lower() not in ("all", "all documents", "all attached documents")
+            ]
+            if session_srcs:
+                target_sources = session_srcs
+            elif session.get("summaries"):
+                target_sources = list(session["summaries"].keys())
+            elif session.get("source_name"):
+                target_sources = [session["source_name"]]
+
+    # 3. Fallback to any user sessions or documents if still empty
+    if not target_sources:
+        user_sessions = data_store.get_sessions(uid)
+        for s in user_sessions:
+            s_srcs = [x for x in s.get("source_names", []) if x and str(x).strip().lower() not in ("all", "all documents", "all attached documents")]
+            if s_srcs:
+                target_sources = s_srcs
+                if not session:
+                    session = s
+                break
+            if s.get("summaries"):
+                target_sources = list(s["summaries"].keys())
+                if not session:
+                    session = s
+                break
+
+    if not target_sources:
+        raise HTTPException(
+            status_code=400,
+            detail="No study document found in this session. Please upload or attach a document first."
+        )
+
+    orch = get_or_create_orchestrator(target_sources, user_id=uid)
+
+    # Populate orchestrator summaries from session or memory cache if present
+    if session and session.get("summaries"):
+        for src, sum_text in session["summaries"].items():
+            if src not in orch.summaries and sum_text:
+                orch.summaries[src] = sum_text
+    for src in target_sources:
+        if src not in orch.summaries and f"{uid}:{src}" in SESSION_SUMMARIES:
+            orch.summaries[src] = SESSION_SUMMARIES[f"{uid}:{src}"]
+
+    style = req.style or "comprehensive"
+    # Treat 'all' / 'All Documents' as session-wide synthesis
+    source_name_arg = None
+    if req.source_name and str(req.source_name).strip().lower() not in ("all", "all documents", "all attached documents"):
+        source_name_arg = req.source_name.strip()
+
+    generated_notes = orch.make_notes(source_name=source_name_arg, style=style, focus=req.focus)
+
+    notes_payload = {
+        "notes": generated_notes,
+        "style": style,
+        "source_name": source_name_arg or (target_sources[0] if len(target_sources) == 1 else "All Documents"),
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    if req.session_id:
+        data_store.save_session_notes(uid, req.session_id, notes_payload, style=style)
+        SESSION_NOTES[f"{uid}:{req.session_id}"] = notes_payload
+
+    return notes_payload
+
 
 
 # ----- KEY CONCEPTS ENDPOINT -----

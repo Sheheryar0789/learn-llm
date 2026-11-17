@@ -61,39 +61,43 @@ export function cleanLatexAndArrows(text) {
 
   let res = text;
 
-  // 1. Direct parenthesized arrows like `($\leftarrow$)`, `($\rightarrow$)`, `(\leftarrow)`
-  res = res.replace(/\(\s*\$?\\Leftrightarrow\$?\s*\)/g, '(⇔)');
-  res = res.replace(/\(\s*\$?\\Leftarrow\$?\s*\)/g, '(⇐)');
-  res = res.replace(/\(\s*\$?\\Rightarrow\$?\s*\)/g, '(⇒)');
-  res = res.replace(/\(\s*\$?\\leftrightarrow\$?\s*\)/g, '(↔)');
-  res = res.replace(/\(\s*\$?\\leftarrow\$?\s*\)/g, '(←)');
-  res = res.replace(/\(\s*\$?\\rightarrow\$?\s*\)/g, '(→)');
-  res = res.replace(/\(\s*\$?\\uparrow\$?\s*\)/g, '(↑)');
-  res = res.replace(/\(\s*\$?\\downarrow\$?\s*\)/g, '(↓)');
+  // 1. Direct parenthesized arrows like `($\leftarrow$)`, `($\rightarrow$)`, `(\leftarrow)`, `(\\leftarrow)` -> transform into bare arrow
+  // Handle double arrows first (case-sensitive)
+  res = res.replace(/\(\s*\$?(\\+)?Leftrightarrow\$?\s*\)/g, '⇔');
+  res = res.replace(/\(\s*\$?(\\+)?Leftarrow\$?\s*\)/g, '⇐');
+  res = res.replace(/\(\s*\$?(\\+)?Rightarrow\$?\s*\)/g, '⇒');
+  res = res.replace(/\(\s*\$?(\\+)?leftrightarrow\$?\s*\)/g, '↔');
+  res = res.replace(/\(\s*\$?(\\+)?leftarrow\$?\s*\)/g, '←');
+  res = res.replace(/\(\s*\$?(\\+)?rightarrow\$?\s*\)/g, '→');
+  res = res.replace(/\(\s*\$?(\\+)?to\$?\s*\)/g, '→');
+  res = res.replace(/\(\s*\$?(\\+)?gets\$?\s*\)/g, '←');
+  res = res.replace(/\(\s*\$?(\\+)?uparrow\$?\s*\)/gi, '↑');
+  res = res.replace(/\(\s*\$?(\\+)?downarrow\$?\s*\)/gi, '↓');
+  res = res.replace(/\(\s*([←→↔⇐⇒↑↓])\s*\)/g, '$1');
 
   // 2. Bracketed or dollar-enclosed arrows like `$\leftarrow$`, `$\to$`, `$\rightarrow$`
-  res = res.replace(/\$\s*\\Leftrightarrow\s*\$/g, '⇔');
-  res = res.replace(/\$\s*\\Leftarrow\s*\$/g, '⇐');
-  res = res.replace(/\$\s*\\Rightarrow\s*\$/g, '⇒');
-  res = res.replace(/\$\s*\\leftrightarrow\s*\$/g, '↔');
-  res = res.replace(/\$\s*\\leftarrow\s*\$/g, '←');
-  res = res.replace(/\$\s*\\rightarrow\s*\$/g, '→');
-  res = res.replace(/\$\s*\\to\s*\$/g, '→');
-  res = res.replace(/\$\s*\\gets\s*\$/g, '←');
-  res = res.replace(/\$\s*\\uparrow\s*\$/g, '↑');
-  res = res.replace(/\$\s*\\downarrow\s*\$/g, '↓');
+  res = res.replace(/\$\s*(\\+)?Leftrightarrow\s*\$/g, '⇔');
+  res = res.replace(/\$\s*(\\+)?Leftarrow\s*\$/g, '⇐');
+  res = res.replace(/\$\s*(\\+)?Rightarrow\s*\$/g, '⇒');
+  res = res.replace(/\$\s*(\\+)?leftrightarrow\s*\$/g, '↔');
+  res = res.replace(/\$\s*(\\+)?leftarrow\s*\$/g, '←');
+  res = res.replace(/\$\s*(\\+)?rightarrow\s*\$/g, '→');
+  res = res.replace(/\$\s*(\\+)?to\s*\$/g, '→');
+  res = res.replace(/\$\s*(\\+)?gets\s*\$/g, '←');
+  res = res.replace(/\$\s*(\\+)?uparrow\s*\$/gi, '↑');
+  res = res.replace(/\$\s*(\\+)?downarrow\s*\$/gi, '↓');
 
   // 3. Raw slash arrow commands: `\leftarrow`, `\rightarrow`, `\leftrightarrow`
-  res = res.replace(/\\Leftrightarrow\b/g, '⇔');
-  res = res.replace(/\\Leftarrow\b/g, '⇐');
-  res = res.replace(/\\Rightarrow\b/g, '⇒');
-  res = res.replace(/\\leftrightarrow\b/g, '↔');
-  res = res.replace(/\\leftarrow\b/g, '←');
-  res = res.replace(/\\rightarrow\b/g, '→');
-  res = res.replace(/\\to\b/g, '→');
-  res = res.replace(/\\gets\b/g, '←');
-  res = res.replace(/\\uparrow\b/g, '↑');
-  res = res.replace(/\\downarrow\b/g, '↓');
+  res = res.replace(/(\\+)?Leftrightarrow\b/g, '⇔');
+  res = res.replace(/(\\+)?Leftarrow\b/g, '⇐');
+  res = res.replace(/(\\+)?Rightarrow\b/g, '⇒');
+  res = res.replace(/(\\+)?leftrightarrow\b/g, '↔');
+  res = res.replace(/(\\+)?leftarrow\b/g, '←');
+  res = res.replace(/(\\+)?rightarrow\b/g, '→');
+  res = res.replace(/(\\+)?to\b/g, '→');
+  res = res.replace(/(\\+)?gets\b/g, '←');
+  res = res.replace(/(\\+)?uparrow\b/gi, '↑');
+  res = res.replace(/(\\+)?downarrow\b/gi, '↓');
 
   // 4. Common mathematical relations & operators
   res = res.replace(/\$\s*\\leq?\s*\$|\\leq?\b/g, '≤');
