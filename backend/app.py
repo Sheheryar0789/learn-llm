@@ -46,8 +46,7 @@ app = FastAPI(title="Learn LLM API", version="2.5.0")
 # Enable CORS for React frontend
 app.add_middleware(
     CORSMiddleware,
-    # allow_origins=["*"],
-    allow_origins=["https://learn-llm-project-e1pf.vercel.app/"],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -10,7 +10,8 @@ load_dotenv()
 # Global placeholders
 _splitter = None
 
-OPENROUTER_EMBED_MODEL = os.getenv("OPENROUTER_EMBED_MODEL", "nvidia/llama-nemotron-embed-vl-1b-v2:free")
+# OPENROUTER_EMBED_MODEL = os.getenv("OPENROUTER_EMBED_MODEL", "nvidia/llama-nemotron-embed-vl-1b-v2:free")
+OPENROUTER_EMBED_MODEL = "openai/text-embedding-3-small"
 GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "models/gemini-embedding-001")
 
 
@@ -68,8 +69,17 @@ def _embed_openrouter(texts: List[str], api_key: str) -> List[List[float]]:
             items = res_json.get("data", [])
             items.sort(key=lambda x: x.get("index", 0))
             all_embeddings.extend([item["embedding"] for item in items])
-            
+    
+    if len(all_embeddings) != len(texts):
+        raise ValueError(
+            f"Expected {len(texts)} embeddings, got {len(all_embeddings)}"
+        )
+
+    if not all_embeddings or not all(len(e) > 0 for e in all_embeddings):
+        raise ValueError("OpenRouter returned empty embeddings")
+
     return all_embeddings
+    
 
 
 def _embed_gemini(texts: List[str], api_key: str) -> List[List[float]]:
@@ -89,43 +99,63 @@ def _embed_gemini(texts: List[str], api_key: str) -> List[List[float]]:
             res_json = resp.json()
             emb = res_json.get("embedding", {}).get("values", [])
             embeddings.append(emb)
-            
-    return embeddings
+    
+    if len(embeddings) != len(texts):
+        raise ValueError("Gemini embedding count mismatch")
 
+    if not embeddings or not all(len(e) > 0 for e in embeddings):
+        raise ValueError("Gemini returned empty embeddings")
+
+    return embeddings            
+    
+
+
+# def get_embeddings(texts: List[str]) -> List[List[float]]:
+#     """
+#     Primary API-based embedding function.
+#     Prefers OpenRouter (e.g. nvidia/llama-nemotron-embed-vl-1b-v2:free),
+#     falls back to Gemini if OpenRouter is unavailable.
+#     Zero local weights, zero PyTorch, ultra-low RAM!
+#     """
+#     if not texts:
+#         return []
+
+#     # Clean empty strings
+#     sanitized_texts = [t if t.strip() else " " for t in texts]
+
+#     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+#     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+
+#     # 1. Try OpenRouter first (free high-performance embedding)
+#     if openrouter_key:
+#         try:
+#             return _embed_openrouter(sanitized_texts, openrouter_key)
+#         except Exception as e:
+#             print(f"[shared_resource] OpenRouter embeddings error: {e}. Attempting fallback...")
+
+#     # 2. Fallback to Gemini REST API
+#     if gemini_key:
+#         try:
+#             return _embed_gemini(sanitized_texts, gemini_key)
+#         except Exception as e:
+#             print(f"[shared_resource] Gemini embeddings error: {e}")
+
+#     raise RuntimeError(
+#         "No working embedding API provider found. Please verify OPENROUTER_API_KEY or GEMINI_API_KEY in your environment."
+#     )
 
 def get_embeddings(texts: List[str]) -> List[List[float]]:
-    """
-    Primary API-based embedding function.
-    Prefers OpenRouter (e.g. nvidia/llama-nemotron-embed-vl-1b-v2:free),
-    falls back to Gemini if OpenRouter is unavailable.
-    Zero local weights, zero PyTorch, ultra-low RAM!
-    """
     if not texts:
         return []
 
-    # Clean empty strings
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+
+    if not api_key:
+        raise RuntimeError("OPENROUTER_API_KEY is missing")
+
     sanitized_texts = [t if t.strip() else " " for t in texts]
 
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-
-    # 1. Try OpenRouter first (free high-performance embedding)
-    if openrouter_key:
-        try:
-            return _embed_openrouter(sanitized_texts, openrouter_key)
-        except Exception as e:
-            print(f"[shared_resource] OpenRouter embeddings error: {e}. Attempting fallback...")
-
-    # 2. Fallback to Gemini REST API
-    if gemini_key:
-        try:
-            return _embed_gemini(sanitized_texts, gemini_key)
-        except Exception as e:
-            print(f"[shared_resource] Gemini embeddings error: {e}")
-
-    raise RuntimeError(
-        "No working embedding API provider found. Please verify OPENROUTER_API_KEY or GEMINI_API_KEY in your environment."
-    )
+    return _embed_openrouter(sanitized_texts, api_key)
 
 
 def get_embedding(text: str) -> List[float]:
