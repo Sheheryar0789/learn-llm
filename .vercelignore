@@ -1,0 +1,21 @@
+# Local credentials and configuration
+.env
+.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!frontend/.env.example
+
+# Local user data and derived indexes
+backend/store.json
+docs/**
+chroma_db/**
+audio/**
+
+# Local tooling and scratch files
+.venv/**
+.playwright-mcp/**
+frontend/node_modules/**
+temp.txt
+addition.txt
+PROJECT_STATE.md
